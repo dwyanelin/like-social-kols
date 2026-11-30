@@ -14,11 +14,13 @@ export const LABEL = 'com.dwyanelin.like-social-kols';
 export const CHECK_INTERVAL_SECONDS = 60;
 export const MIN_COOLDOWN_SECONDS = 20 * 60 * 60;
 export const LOG_RETENTION_DAYS = 14;
+export const WAKE_STABILIZE_SECONDS = 5;
 
 export function buildRunnerCommand(
   logDir: string,
   minCooldownSeconds: number = MIN_COOLDOWN_SECONDS,
-  logRetentionDays: number = LOG_RETENTION_DAYS
+  logRetentionDays: number = LOG_RETENTION_DAYS,
+  wakeStabilizeSeconds: number = WAKE_STABILIZE_SECONDS
 ): string {
   const stampFile = path.join(logDir, 'last-success-date.txt');
   const lastRunTsFile = path.join(logDir, 'last-run-ts.txt');
@@ -36,15 +38,17 @@ export function buildRunnerCommand(
     // 3. 互斥鎖：確保同一時間永遠只會跑一個實例，絕不重疊
     `if ! mkdir "${lockDir}" 2>/dev/null; then exit 0; fi`,
     `trap 'rmdir "${lockDir}" 2>/dev/null || true' EXIT`,
-    // 4. 確認目前有連上網路；若未連網則不寫入今日標記，待下次檢查（60 秒後）重試
+    // 4. 確認目前有連上網路，並等待數秒再次確認（避免筆電剛掀蓋喚醒瞬間 Wi-Fi 尚未穩定就搶跑）
     'if ! curl -s --head --request GET https://www.facebook.com --max-time 4 >/dev/null; then exit 0; fi',
+    `sleep ${wakeStabilizeSeconds}`,
+    'if ! curl -s --head --request GET https://www.instagram.com --max-time 4 >/dev/null; then exit 0; fi',
     // 5. 自動清理超過保留天數的舊每日日誌（預設保留 14 天）
     `find "${logDir}" -maxdepth 1 -type f -name 'launchd-????-??-??.log' -mtime +${logRetentionDays} -delete`,
-    // 6. 連網確認後寫入今日日期與執行時間戳、更新最新日誌捷徑，再依序執行 FB → IG → Threads
+    // 6. 連網穩定確認後寫入今日日期與執行時間戳、更新最新日誌捷徑，並以 caffeinate -i 防止執行中途筆電休眠斷網
     `echo "$TODAY" > "${stampFile}"`,
     `echo "$NOW_TS" > "${lastRunTsFile}"`,
     `ln -sf "launchd-$TODAY.log" "${latestLogLink}"`,
-    `pnpm start:meta >> "${dailyLogFile}" 2>&1`,
+    `/usr/bin/caffeinate -i pnpm start:meta >> "${dailyLogFile}" 2>&1`,
   ].join('; ');
 }
 

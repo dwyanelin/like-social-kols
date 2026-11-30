@@ -18,6 +18,8 @@ import {
   PAGE_INIT_SCRIPT,
   usePersistentProfile,
   validatePlatformSessions,
+  evaluateCookiesForPlatforms,
+  getContextPlatformSessions,
   createBrowser,
   createContext,
   createSession,
@@ -27,6 +29,10 @@ import {
   jitter,
   sleep,
   formatLogTimestamp,
+  isTransientNavigationError,
+  gotoWithRetry,
+  waitForPageSignals,
+  classifyPageAuthState,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -369,6 +375,216 @@ describe('scripts/utils', () => {
       vi.useFakeTimers();
       vi.setSystemTime(new Date(2026, 10, 28, 9, 0, 5));
       expect(formatLogTimestamp()).toBe('2026-11-28 09:00:05');
+    });
+  });
+
+  describe('evaluateCookiesForPlatforms & getContextPlatformSessions', () => {
+    it('evaluates live BrowserContext cookies via getContextPlatformSessions', async () => {
+      const future = Math.floor(Date.now() / 1000) + 3600;
+      const fakeContext = {
+        cookies: vi.fn().mockResolvedValue([
+          { name: 'c_user', domain: '.facebook.com', expires: future },
+          { name: 'xs', domain: '.facebook.com', expires: future },
+          { name: 'sessionid', domain: '.instagram.com', expires: future },
+        ]),
+      };
+
+      const status = await getContextPlatformSessions(fakeContext as any);
+      expect(status).toEqual({
+        facebook: true,
+        youtube: false,
+        instagram: true,
+        threads: false,
+      });
+    });
+
+    it('supports explicit nowSec in evaluateCookiesForPlatforms', () => {
+      const status = evaluateCookiesForPlatforms(
+        [{ name: 'sessionid', domain: '.instagram.com', expires: 1000 }],
+        2000
+      );
+      expect(status.instagram).toBe(false);
+    });
+  });
+
+  describe('isTransientNavigationError & gotoWithRetry', () => {
+    it('classifies TimeoutError and net::ERR_ errors as transient', () => {
+      expect(isTransientNavigationError(null)).toBe(false);
+      expect(isTransientNavigationError({ name: 'TimeoutError', message: 'timed out' })).toBe(true);
+      expect(isTransientNavigationError(new Error('page.goto: Timeout 25000ms exceeded.'))).toBe(
+        true
+      );
+      expect(isTransientNavigationError(new Error('net::ERR_NETWORK_CHANGED'))).toBe(true);
+      expect(isTransientNavigationError('plain string non-transient')).toBe(false);
+      expect(isTransientNavigationError(new Error('SyntaxError: invalid selector'))).toBe(false);
+    });
+
+    it('succeeds on first attempt without retrying', async () => {
+      const gotoMock = vi.fn().mockResolvedValue(undefined);
+      await gotoWithRetry({ goto: gotoMock } as any, 'https://example.com');
+      expect(gotoMock).toHaveBeenCalledOnce();
+      expect(gotoMock).toHaveBeenCalledWith('https://example.com', {
+        waitUntil: 'domcontentloaded',
+        timeout: 25000,
+      });
+    });
+
+    it('retries once on transient TimeoutError and succeeds', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const timeoutErr = Object.assign(new Error('Timeout 25000ms exceeded'), {
+        name: 'TimeoutError',
+      });
+      const gotoMock = vi
+        .fn()
+        .mockRejectedValueOnce(timeoutErr)
+        .mockResolvedValueOnce(undefined);
+
+      await gotoWithRetry({ goto: gotoMock } as any, 'https://example.com', {
+        timeoutMs: 10000,
+        retries: 1,
+        retryDelayMs: 5,
+      });
+      expect(gotoMock).toHaveBeenCalledTimes(2);
+    });
+
+    it('throws immediately without retrying on non-transient errors', async () => {
+      const fatalErr = new Error('Protocol error: invalid URL');
+      const gotoMock = vi.fn().mockRejectedValue(fatalErr);
+
+      await expect(
+        gotoWithRetry({ goto: gotoMock } as any, 'bad://url', { retries: 2, retryDelayMs: 5 })
+      ).rejects.toThrow('Protocol error: invalid URL');
+      expect(gotoMock).toHaveBeenCalledOnce();
+    });
+
+    it('rethrows after exhausting all retries on persistent transient errors', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const netErr = new Error('net::ERR_INTERNET_DISCONNECTED');
+      const gotoMock = vi.fn().mockRejectedValue(netErr);
+
+      await expect(
+        gotoWithRetry({ goto: gotoMock } as any, 'https://example.com', {
+          retries: 1,
+          retryDelayMs: 5,
+        })
+      ).rejects.toThrow('net::ERR_INTERNET_DISCONNECTED');
+      expect(gotoMock).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  describe('waitForPageSignals', () => {
+    it('returns immediately when URL already matches checkpointUrlPattern', async () => {
+      const queryMock = vi.fn();
+      await waitForPageSignals(
+        { url: () => 'https://www.instagram.com/accounts/login/', $: queryMock } as any,
+        {
+          readySelector: '.nav',
+          loginWallSelector: '.login',
+          checkpointUrlPattern: /\/accounts\/login/i,
+          timeoutMs: 500,
+          pollIntervalMs: 10,
+        }
+      );
+      expect(queryMock).not.toHaveBeenCalled();
+    });
+
+    it('survives mid-navigation query rejections and resolves once selector appears', async () => {
+      const queryMock = vi
+        .fn()
+        .mockRejectedValueOnce(new Error('Execution context was destroyed'))
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ el: true });
+
+      await waitForPageSignals(
+        { url: () => 'https://www.instagram.com/tpp_taiwan/', $: queryMock } as any,
+        {
+          readySelector: '.nav',
+          loginWallSelector: '.login',
+          checkpointUrlPattern: /\/accounts\/login/i,
+          timeoutMs: 500,
+          pollIntervalMs: 5,
+        }
+      );
+      expect(queryMock).toHaveBeenCalledTimes(3);
+    });
+
+    it('returns cleanly when timeout expires without signals', async () => {
+      const queryMock = vi.fn().mockResolvedValue(null);
+      await waitForPageSignals(
+        { url: () => 'https://www.instagram.com/impolite.tw/', $: queryMock } as any,
+        {
+          readySelector: '.nav',
+          loginWallSelector: '.login',
+          checkpointUrlPattern: /\/accounts\/login/i,
+          timeoutMs: 25,
+          pollIntervalMs: 10,
+        }
+      );
+      expect(queryMock).toHaveBeenCalled();
+    });
+  });
+
+  describe('classifyPageAuthState', () => {
+    const checkpointRe = /\/(challenge|accounts\/login|checkpoint|two_factor)\b/i;
+
+    it('returns checkpoint when URL matches security/login redirect', () => {
+      expect(
+        classifyPageAuthState({
+          currentUrl: 'https://www.instagram.com/challenge/123',
+          checkpointUrlPattern: checkpointRe,
+          hasValidCookie: true,
+          hasLoggedInNav: false,
+          hasLoginWall: false,
+        })
+      ).toBe('checkpoint');
+    });
+
+    it('returns logged_out when browser cookie is missing or expired', () => {
+      expect(
+        classifyPageAuthState({
+          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          checkpointUrlPattern: checkpointRe,
+          hasValidCookie: false,
+          hasLoggedInNav: true,
+          hasLoginWall: false,
+        })
+      ).toBe('logged_out');
+    });
+
+    it('returns authenticated when cookie is valid, nav is present, and no login wall exists', () => {
+      expect(
+        classifyPageAuthState({
+          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          checkpointUrlPattern: checkpointRe,
+          hasValidCookie: true,
+          hasLoggedInNav: true,
+          hasLoginWall: false,
+        })
+      ).toBe('authenticated');
+    });
+
+    it('returns logged_out when nav is absent and login wall is visible', () => {
+      expect(
+        classifyPageAuthState({
+          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          checkpointUrlPattern: checkpointRe,
+          hasValidCookie: true,
+          hasLoggedInNav: false,
+          hasLoginWall: true,
+        })
+      ).toBe('logged_out');
+    });
+
+    it('returns inconclusive (never false-positive logged_out) when page is blank/stalled without login wall', () => {
+      expect(
+        classifyPageAuthState({
+          currentUrl: 'https://www.instagram.com/impolite.tw/',
+          checkpointUrlPattern: checkpointRe,
+          hasValidCookie: true,
+          hasLoggedInNav: false,
+          hasLoginWall: false,
+        })
+      ).toBe('inconclusive');
     });
   });
 });

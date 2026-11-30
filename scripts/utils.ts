@@ -43,6 +43,39 @@ function readState(): { cookies: Cookie[]; origins?: unknown[] } | null {
 }
 
 /**
+ * 評估一組 Cookie 在各平台的登入有效性（至少找到一個關鍵 Cookie 且全部未過期）。
+ */
+export function evaluateCookiesForPlatforms(
+  cookies: Array<Pick<Cookie, 'name' | 'domain' | 'expires'>>,
+  nowSec: number = Date.now() / 1000
+): Record<Platform, boolean> {
+  const result = {} as Record<Platform, boolean>;
+
+  for (const [platform, rule] of Object.entries(PLATFORM_AUTH_COOKIES)) {
+    const found = rule.names.map(name =>
+      cookies.find(c => c.name === name && rule.domainPattern.test(c.domain.replace(/^\./, '')))
+    );
+    // 至少要找到一個關鍵 Cookie，且找到的全部都不能過期
+    const anyFound = found.some(Boolean);
+    const anyExpired = found.some(c => c && c.expires > 0 && c.expires < nowSec);
+    result[platform as Platform] = anyFound && !anyExpired;
+  }
+
+  return result;
+}
+
+/**
+ * 直接讀取開啟中的 BrowserContext 即時 Cookie（支援本機 .chrome-profile 持久化模式），
+ * 用於進平台第 0 秒快篩與導頁後驗證伺服器是否撤銷 Cookie。
+ */
+export async function getContextPlatformSessions(
+  context: Pick<BrowserContext, 'cookies'>
+): Promise<Record<Platform, boolean>> {
+  const cookies = await context.cookies();
+  return evaluateCookiesForPlatforms(cookies);
+}
+
+/**
  * 逐平台驗證 state.json 中的登入 Cookie 是否存在且未過期。
  * 回傳每個平台的有效性；state.json 缺失或損毀時回傳 null。
  */
@@ -56,20 +89,7 @@ export function validatePlatformSessions(): Record<Platform, boolean> | null {
     return null;
   }
 
-  const now = Date.now() / 1000;
-  const result = {} as Record<Platform, boolean>;
-
-  for (const [platform, rule] of Object.entries(PLATFORM_AUTH_COOKIES)) {
-    const found = rule.names.map(name =>
-      cookies.find(c => c.name === name && rule.domainPattern.test(c.domain.replace(/^\./, '')))
-    );
-    // 至少要找到一個關鍵 Cookie，且找到的全部都不能過期
-    const anyFound = found.some(Boolean);
-    const anyExpired = found.some(c => c && c.expires > 0 && c.expires < now);
-    result[platform as Platform] = anyFound && !anyExpired;
-  }
-
-  return result;
+  return evaluateCookiesForPlatforms(cookies);
 }
 
 /**
@@ -229,4 +249,131 @@ export function formatLogTimestamp(date: Date = new Date()): string {
   const minutes = pad(date.getMinutes());
   const seconds = pad(date.getSeconds());
   return `${year}-${month}-${day} ${hours}:${minutes}:${seconds}`;
+}
+
+/** 連續幾個不同目標皆連線／載入失敗時判定為斷網並提早中止 */
+export const MAX_CONSECUTIVE_NAV_FAILURES = 3;
+
+export interface GotoRetryOptions {
+  timeoutMs?: number;
+  retries?: number;
+  retryDelayMs?: number;
+}
+
+/**
+ * 判斷是否屬於導頁逾時或暫時性網路中斷（可重試或略過單一目標，不應直接炸毀整批任務）。
+ */
+export function isTransientNavigationError(error: unknown): boolean {
+  if (!error) return false;
+  const err = error as { name?: string; message?: string };
+  if (err.name === 'TimeoutError') return true;
+  const msg = err.message || String(error);
+  return /Timeout \d+ms exceeded|net::ERR_|Execution context was destroyed|Target page, context or browser has been closed/i.test(
+    msg
+  );
+}
+
+/**
+ * 帶自動重試的 page.goto：
+ * - 單次預設 25 秒逾時
+ * - 遇到 Timeout 或暫時性網路抖動時，先等 retryDelayMs（預設 3 秒）自動重試 1 次
+ */
+export async function gotoWithRetry(
+  page: Pick<Page, 'goto'>,
+  url: string,
+  options: GotoRetryOptions = {}
+): Promise<void> {
+  const { timeoutMs = 25000, retries = 1, retryDelayMs = 3000 } = options;
+  let lastError: unknown;
+
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    try {
+      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      return;
+    } catch (err) {
+      lastError = err;
+      if (!isTransientNavigationError(err) || attempt >= retries) {
+        throw err;
+      }
+      console.warn(
+        `[${formatLogTimestamp()}] 🔄 導覽逾時或網路瞬斷，${Math.round(retryDelayMs / 1000)} 秒後重試 (${attempt + 1}/${retries}): ${url}`
+      );
+      await sleep(retryDelayMs);
+    }
+  }
+
+  throw lastError;
+}
+
+/**
+ * 導頁後快速輪詢等待「已登入導覽列／內容」或「登入牆／Checkpoint 轉址」任一出現：
+ * - 只要伺服器撤銷 Session 跳出登入牆或轉址，250ms 內立即返回，不再傻等 10 秒貼文逾時
+ * - 自動忽略 SPA 前端轉址過程中的短暫 context 重建錯誤
+ */
+export async function waitForPageSignals(
+  page: Pick<Page, 'url' | '$'>,
+  options: {
+    readySelector: string;
+    loginWallSelector: string;
+    checkpointUrlPattern: RegExp;
+    timeoutMs?: number;
+    pollIntervalMs?: number;
+  }
+): Promise<void> {
+  const {
+    readySelector,
+    loginWallSelector,
+    checkpointUrlPattern,
+    timeoutMs = 8000,
+    pollIntervalMs = 250,
+  } = options;
+  const combinedSelector = `${readySelector}, ${loginWallSelector}`;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    if (checkpointUrlPattern.test(page.url())) {
+      return;
+    }
+    const found = await page.$(combinedSelector).catch(() => null);
+    if (found) {
+      return;
+    }
+    await sleep(pollIntervalMs);
+  }
+}
+
+export interface PageAuthSignals {
+  currentUrl: string;
+  checkpointUrlPattern: RegExp;
+  hasValidCookie: boolean;
+  hasLoggedInNav: boolean;
+  hasLoginWall: boolean;
+}
+
+export type PageAuthVerdict =
+  | 'authenticated' // 明確已登入（Cookie 有效、無驗證轉址、有已登入導覽列且無登入牆）
+  | 'checkpoint' // 明確觸發安全驗證或登入轉址（URL 命中 checkpoint/login）
+  | 'logged_out' // 明確未登入（Cookie 已失效，或無導覽列且出現明確登入牆）
+  | 'inconclusive'; // 畫面未完整載入或單一頁面異常（Cookie 有效且無登入牆，但也沒看到導覽列 -> 需二次確認，絕不直接誤判登出）
+
+/**
+ * 綜合 URL、Cookie、正向導覽列與反向登入牆訊號判定頁面登入狀態，杜絕單頁卡頓造成的假警報。
+ */
+export function classifyPageAuthState(signals: PageAuthSignals): PageAuthVerdict {
+  const { currentUrl, checkpointUrlPattern, hasValidCookie, hasLoggedInNav, hasLoginWall } =
+    signals;
+
+  if (checkpointUrlPattern.test(currentUrl)) {
+    return 'checkpoint';
+  }
+  if (!hasValidCookie) {
+    return 'logged_out';
+  }
+  if (hasLoggedInNav && !hasLoginWall) {
+    return 'authenticated';
+  }
+  if (!hasLoggedInNav && hasLoginWall) {
+    return 'logged_out';
+  }
+  return 'inconclusive';
 }
