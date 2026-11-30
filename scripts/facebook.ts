@@ -62,7 +62,7 @@ const LIKE_BUTTON_SELECTOR = [
 export async function autoLikeFacebook({
   urls,
   maxScrolls = 30,
-  maxClicks = 120,
+  maxClicks = 150,
   maxSessionClicks,
 }: FacebookOptions): Promise<void> {
   if (!urls || urls.length === 0) {
@@ -71,7 +71,7 @@ export async function autoLikeFacebook({
   }
 
   const sessionCap =
-    maxSessionClicks ?? (parseInt(process.env.FB_MAX_LIKES_PER_RUN || '', 10) || 120);
+    maxSessionClicks ?? (parseInt(process.env.FB_MAX_LIKES_PER_RUN || '', 10) || 150);
 
   console.log(
     `🤖 啟動 Facebook 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
