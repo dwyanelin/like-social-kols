@@ -12,10 +12,13 @@ vi.mock('child_process', () => ({
 }));
 
 import {
+  ONE_TIME_SKIP_FILE,
   extractLatestRunSegment,
   analyzeRunLog,
   sendMacNotification,
   parseCliArgs,
+  consumeOneTimeRerunSkips,
+  prepareOneTimeRerun,
   runHealthCheck,
 } from '../scripts/checkRunHealth';
 
@@ -232,12 +235,91 @@ describe('scripts/checkRunHealth', () => {
 
     it('parses CLI flags accurately', () => {
       expect(
-        parseCliArgs(['--exit-code=1', '--log-file=/tmp/a.log', '--log-dir=/tmp'])
+        parseCliArgs([
+          '--prepare-rerun',
+          '--exit-code=1',
+          '--log-file=/tmp/a.log',
+          '--log-dir=/tmp',
+        ])
       ).toEqual({
         exitCode: 1,
         logFile: '/tmp/a.log',
         logDir: '/tmp',
+        prepareRerun: true,
       });
+    });
+  });
+
+  describe('consumeOneTimeRerunSkips & prepareOneTimeRerun', () => {
+    it('consumes one-time skip file once for matching date and deletes it immediately', () => {
+      const skipPath = path.join(tmpDir, ONE_TIME_SKIP_FILE);
+      fs.writeFileSync(
+        skipPath,
+        JSON.stringify({ date: '2026-11-30', skip: ['facebook', 'instagram'] }),
+        'utf8'
+      );
+
+      const first = consumeOneTimeRerunSkips(tmpDir, '2026-11-30');
+      expect(Array.from(first)).toEqual(['facebook', 'instagram']);
+      expect(fs.existsSync(skipPath)).toBe(false);
+
+      // Second call returns empty because file was atomically consumed
+      const second = consumeOneTimeRerunSkips(tmpDir, '2026-11-30');
+      expect(second.size).toBe(0);
+    });
+
+    it('ignores stale date or corrupt skip file and cleans it up', () => {
+      const skipPath = path.join(tmpDir, ONE_TIME_SKIP_FILE);
+      fs.writeFileSync(
+        skipPath,
+        JSON.stringify({ date: '2026-11-29', skip: ['facebook'] }),
+        'utf8'
+      );
+      expect(consumeOneTimeRerunSkips(tmpDir, '2026-11-30').size).toBe(0);
+      expect(fs.existsSync(skipPath)).toBe(false);
+
+      fs.writeFileSync(skipPath, '{broken json', 'utf8');
+      expect(consumeOneTimeRerunSkips(tmpDir, '2026-11-30').size).toBe(0);
+      expect(fs.existsSync(skipPath)).toBe(false);
+    });
+
+    it('prepares partial rerun once per day, writes skip list for completed platforms, and blocks second attempt', () => {
+      const fixedNow = new Date(2026, 10, 30, 16, 0, 0);
+      fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-11-30\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796000000\n', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpDir, 'last-dispatched-heal.json'),
+        JSON.stringify({
+          date: '2026-11-30',
+          completedPlatforms: ['facebook', 'instagram'],
+          incompletePlatforms: ['threads'],
+        }),
+        'utf8'
+      );
+
+      const res = prepareOneTimeRerun({ logDir: tmpDir, now: fixedNow });
+      expect(res).toEqual({
+        triggered: true,
+        skipPlatforms: ['facebook', 'instagram'],
+        rerunPlatforms: ['threads'],
+      });
+      expect(fs.existsSync(path.join(tmpDir, 'last-success-date.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(false);
+      expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
+        '2026-11-30'
+      );
+
+      // Second attempt on same day is blocked by 1-per-day circuit breaker
+      const second = prepareOneTimeRerun({ logDir: tmpDir, now: fixedNow });
+      expect(second.triggered).toBe(false);
+      expect(second.reason).toContain('熔斷保護');
+    });
+
+    it('refuses to prepare rerun if .launchd.lock currently exists', () => {
+      fs.mkdirSync(path.join(tmpDir, '.launchd.lock'));
+      const res = prepareOneTimeRerun({ logDir: tmpDir, now: new Date(2026, 10, 30, 16, 0, 0) });
+      expect(res.triggered).toBe(false);
+      expect(res.reason).toContain('.launchd.lock');
     });
   });
 
