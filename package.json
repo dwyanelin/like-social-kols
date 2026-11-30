@@ -7,6 +7,7 @@
   "scripts": {
     "start": "tsx index.ts",
     "start:meta": "SKIP_YOUTUBE=true tsx index.ts",
+    "check:health": "tsx scripts/checkRunHealth.ts",
     "setup:launchd": "tsx scripts/setupLaunchd.ts",
     "sync-secrets": "tsx scripts/syncSecrets.ts",
     "login-social": "tsx scripts/login.ts",

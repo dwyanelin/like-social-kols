@@ -29,6 +29,7 @@ import {
   jitter,
   sleep,
   formatLogTimestamp,
+  isBrowserClosedError,
   isTransientNavigationError,
   gotoWithRetry,
   waitForPageSignals,
@@ -408,7 +409,14 @@ describe('scripts/utils', () => {
   });
 
   describe('isTransientNavigationError & gotoWithRetry', () => {
-    it('classifies TimeoutError and net::ERR_ errors as transient', () => {
+    it('classifies TimeoutError and net::ERR_ errors as transient while separating browser-closed errors', () => {
+      expect(isBrowserClosedError(null)).toBe(false);
+      expect(
+        isBrowserClosedError(new Error('Target page, context or browser has been closed'))
+      ).toBe(true);
+      expect(
+        isTransientNavigationError(new Error('Target page, context or browser has been closed'))
+      ).toBe(false);
       expect(isTransientNavigationError(null)).toBe(false);
       expect(isTransientNavigationError({ name: 'TimeoutError', message: 'timed out' })).toBe(true);
       expect(isTransientNavigationError(new Error('page.goto: Timeout 25000ms exceeded.'))).toBe(
