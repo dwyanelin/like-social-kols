@@ -3,9 +3,15 @@ import {
   saveStorageState,
   parseUrls,
   validatePlatformSessions,
+  getContextPlatformSessions,
   humanDelayMs,
   jitter,
   formatLogTimestamp,
+  MAX_CONSECUTIVE_NAV_FAILURES,
+  isTransientNavigationError,
+  gotoWithRetry,
+  waitForPageSignals,
+  classifyPageAuthState,
 } from './utils';
 import 'dotenv/config';
 
@@ -18,6 +24,29 @@ export interface FacebookOptions {
   /** 單次執行總按讚安全上限 */
   maxSessionClicks?: number;
 }
+
+const FB_CHECKPOINT_URL_RE = /\/(checkpoint|login|recover|two_step_verification)\b/i;
+
+const FB_LOGGED_IN_NAV_SELECTOR = [
+  '[aria-label="你的個人檔案"]',
+  '[aria-label="Your profile"]',
+  '[aria-label="帳號控制項和設定"]',
+  '[aria-label="Account Controls and Settings"]',
+  '[aria-label="帳號"]',
+  '[aria-label="Account"]',
+  '[aria-label="通知"]',
+  '[aria-label="Notifications"]',
+  '[aria-label="Messenger"]',
+].join(', ');
+
+const FB_LOGIN_WALL_SELECTOR = [
+  'input[name="email"]',
+  'div[role="dialog"] input[name="pass"]',
+  'form[action*="/login"]',
+  '[aria-label="登入"][role="button"]',
+  '[aria-label="Log In"][role="button"]',
+  '[aria-label="Log in"][role="button"]',
+].join(', ');
 
 // FB 貼文動作列的按讚按鈕 aria-label 已改版：
 // - 未按過: 「對{粉專名}的貼文表示讚」 / 英文 "Like this post..."
@@ -77,9 +106,25 @@ export async function autoLikeFacebook({
 
   let totalSessionClicks = 0;
   let consecutiveBlockedClicks = 0;
+  let consecutiveNavFailures = 0;
   let rateLimitedAbort = false;
+  let authFailed = false;
 
   try {
+    // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若已缺漏或過期立即秒停，連第 1 個網頁都不用開
+    const initialSessions = await getContextPlatformSessions(context);
+    if (!initialSessions.facebook) {
+      console.error(
+        '🚫 [FB] 偵測到瀏覽器缺少有效的 Facebook 登入 Cookie（c_user / xs），立即中止 Facebook 任務！'
+      );
+      console.error(
+        '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+      );
+      authFailed = true;
+      process.exitCode = 1;
+      return;
+    }
+
     for (let uIdx = 0; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
@@ -91,31 +136,82 @@ export async function autoLikeFacebook({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [FB] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
 
-      console.log('⏳ [FB] 正在等待頁面載入內容...');
-      await page.waitForTimeout(3000);
+      try {
+        await gotoWithRetry(page, targetUrl);
+        consecutiveNavFailures = 0;
 
-      // 未登入 / 風控 Checkpoint 偵測：
-      const currentUrl = page.url();
-      const isCheckpoint = /\/(checkpoint|login|recover|two_step_verification)\b/i.test(currentUrl);
-      const loginWall = await page.$(
-        'input[name="email"], div[role="dialog"] input[name="pass"], [aria-label="登入"][role="button"], [aria-label="Log In"][role="button"]'
-      );
-      if (isCheckpoint || loginWall) {
-        if (isCheckpoint) {
-          console.error(
-            `🚫 [FB] 偵測到 Meta 安全驗證 (Checkpoint: ${currentUrl})！為保護帳號立即中止 Facebook 任務。`
-          );
-        } else {
-          console.error('🚫 [FB] 偵測到登入頁！Facebook session 已失效，中止 Facebook 任務。');
+        console.log('⏳ [FB] 正在等待頁面載入內容...');
+        await waitForPageSignals(page, {
+          readySelector: `${FB_LOGGED_IN_NAV_SELECTOR}, ${LIKE_BUTTON_SELECTOR}`,
+          loginWallSelector: FB_LOGIN_WALL_SELECTOR,
+          checkpointUrlPattern: FB_CHECKPOINT_URL_RE,
+          timeoutMs: 8000,
+        });
+        await page.waitForTimeout(800);
+
+        // 同步結合 URL、Cookie、正向導覽列與反向登入牆判定登入狀態
+        const liveSessions = await getContextPlatformSessions(context);
+        const hasLoggedInNav = (await page.$(FB_LOGGED_IN_NAV_SELECTOR)) !== null;
+        const hasLoginWall = (await page.$(FB_LOGIN_WALL_SELECTOR)) !== null;
+        let verdict = classifyPageAuthState({
+          currentUrl: page.url(),
+          checkpointUrlPattern: FB_CHECKPOINT_URL_RE,
+          hasValidCookie: liveSessions.facebook,
+          hasLoggedInNav,
+          hasLoginWall,
+        });
+
+        // 若單一頁面既無導覽列也無登入牆（例如粉專關閉、網址失效或網路卡在半空白），退回首頁二次確認，絕不誤判登出
+        if (verdict === 'inconclusive') {
+          await gotoWithRetry(page, 'https://www.facebook.com/', { timeoutMs: 20000, retries: 1 });
+          await waitForPageSignals(page, {
+            readySelector: FB_LOGGED_IN_NAV_SELECTOR,
+            loginWallSelector: FB_LOGIN_WALL_SELECTOR,
+            checkpointUrlPattern: FB_CHECKPOINT_URL_RE,
+            timeoutMs: 8000,
+          });
+          const homeSessions = await getContextPlatformSessions(context);
+          const homeNav = (await page.$(FB_LOGGED_IN_NAV_SELECTOR)) !== null;
+          const homeWall = (await page.$(FB_LOGIN_WALL_SELECTOR)) !== null;
+          const homeVerdict = classifyPageAuthState({
+            currentUrl: page.url(),
+            checkpointUrlPattern: FB_CHECKPOINT_URL_RE,
+            hasValidCookie: homeSessions.facebook,
+            hasLoggedInNav: homeNav,
+            hasLoginWall: homeWall,
+          });
+
+          if (homeVerdict === 'authenticated') {
+            console.warn(
+              `[${formatLogTimestamp()}] ⚠️ [FB] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
+            );
+            continue;
+          }
+          if (homeVerdict === 'inconclusive') {
+            throw new Error('TimeoutError: Facebook 首頁亦未載入導覽列（疑似網路連線不穩）');
+          }
+          verdict = homeVerdict;
         }
-        console.error(
-          '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
-        );
-        process.exitCode = 1;
-        break;
-      }
+
+        if (verdict === 'checkpoint' || verdict === 'logged_out') {
+          if (verdict === 'checkpoint') {
+            console.error(
+              `🚫 [FB] 偵測到 Meta 安全驗證或登入轉址 (${page.url()})！為保護帳號立即中止 Facebook 任務。`
+            );
+          } else {
+            console.error('🚫 [FB] 偵測到未登入狀態！Facebook session 已失效，立即中止 Facebook 任務。');
+          }
+          console.error(
+            '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+          );
+          authFailed = true;
+          process.exitCode = 1;
+          break;
+        }
+
+        await page.waitForSelector(LIKE_BUTTON_SELECTOR, { timeout: 2500 }).catch(() => null);
+        await page.waitForTimeout(800);
 
       let clickCount = 0;
       let validPostLikeCount = 0;
@@ -247,12 +343,33 @@ export async function autoLikeFacebook({
           `ℹ️ [FB] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或選擇器失效。`
         );
       }
+      } catch (targetErr) {
+        consecutiveNavFailures++;
+        const reason = (targetErr as Error).message || String(targetErr);
+        if (isTransientNavigationError(targetErr)) {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [FB] 目標載入逾時或網路瞬斷（重試後仍失敗），略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${targetUrl}`
+          );
+        } else {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [FB] 處理目標時發生錯誤，略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${reason}`
+          );
+        }
+
+        if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+          console.error(
+            `\n🛑 [FB] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 個目標皆無法正常載入，判斷目前網路連線中斷，提早結束 Facebook 任務。`
+          );
+          process.exitCode = 1;
+          break;
+        }
+      }
     }
   } catch (error) {
     console.error('❌ Facebook 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    if (!process.exitCode) {
+    if (!authFailed) {
       await saveStorageState(context);
     }
     await session.close();
