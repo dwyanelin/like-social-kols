@@ -8,6 +8,7 @@ import {
   jitter,
   formatLogTimestamp,
   MAX_CONSECUTIVE_NAV_FAILURES,
+  isBrowserClosedError,
   isTransientNavigationError,
   gotoWithRetry,
   waitForPageSignals,
@@ -462,15 +463,21 @@ export async function autoLikeInstagram({
         );
       }
       } catch (targetErr) {
+        if (isBrowserClosedError(targetErr)) {
+          console.warn(
+            `\n🛑 [IG] 偵測到瀏覽器視窗已關閉，結束 Instagram 任務。`
+          );
+          break;
+        }
         consecutiveNavFailures++;
-        const reason = (targetErr as Error).message || String(targetErr);
+        const firstLineReason = ((targetErr as Error).message || String(targetErr)).split('\n')[0];
         if (isTransientNavigationError(targetErr)) {
           console.warn(
-            `[${formatLogTimestamp()}] ⚠️ [IG] 目標載入逾時或網路瞬斷（重試後仍失敗），略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${targetUrl}`
+            `[${formatLogTimestamp()}] ⚠️ [IG] 目標載入逾時或網路瞬斷（重試後仍失敗: ${firstLineReason}），略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${targetUrl}`
           );
         } else {
           console.warn(
-            `[${formatLogTimestamp()}] ⚠️ [IG] 處理目標時發生錯誤，略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${reason}`
+            `[${formatLogTimestamp()}] ⚠️ [IG] 處理目標時發生錯誤，略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${firstLineReason}`
           );
         }
 

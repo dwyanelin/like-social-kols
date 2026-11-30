@@ -42,6 +42,11 @@ describe('scripts/setupLaunchd', () => {
       expect(cmd).toContain(
         '/usr/bin/caffeinate -i pnpm start:meta >> "/tmp/logs/launchd-$TODAY.log" 2>&1'
       );
+      expect(cmd).toContain('RUN_EXIT=$?');
+      expect(cmd).toContain(
+        'pnpm check:health --exit-code="$RUN_EXIT" --log-file="/tmp/logs/launchd-$TODAY.log"'
+      );
+      expect(cmd).toContain('exit $RUN_EXIT');
     });
 
     it('supports custom minCooldownSeconds, logRetentionDays, and wakeStabilizeSeconds', () => {
