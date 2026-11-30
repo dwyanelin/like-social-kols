@@ -39,15 +39,19 @@ When triggered automatically by the `like-kols-self-healer` sidecar (or manually
 5. If `scripts/setupLaunchd.ts` was modified, reload launchd while today's stamp is still present (`pnpm setup:launchd && plutil -lint ~/Library/LaunchAgents/com.dwyanelin.like-social-kols.plist`).
 6. Commit, push, create a GitHub PR with a clear Traditional Chinese summary, merge it into `main` (`gh pr merge --merge --delete-branch`), and fast-forward local `main` (`git checkout main && git pull --ff-only`).
 
-## Step 4: Conditional Re-Run (Strict 1-Per-Day Circuit Breaker)
+## Step 4: Conditional Smart Re-Run (Strict 1-Per-Day Circuit Breaker + Partial Skip)
 
-Check `shouldRerunAfterFix` from the health report **AND** verify `/Users/dwyanelin/Github/like-social-kols/logs/last-auto-heal-date.txt`:
+When `shouldRerunAfterFix` is `true` (significant targets were missed on at least one platform, and the issue was either fixed or a transient network outage that has now recovered):
 
-1. Read `logs/last-auto-heal-date.txt` if it exists. If its trimmed content **already equals today's `YYYY-MM-DD`**, **DO NOT clear stamps or re-run** (daily auto-rerun quota of 1 has already been used).
-2. Check that no run is currently active (`logs/.launchd.lock` must NOT exist).
-3. Only when `mostlyIncomplete === true` (significant targets were missed) AND `last-auto-heal-date.txt` != today:
-   - **First**, write today's `YYYY-MM-DD` into `/Users/dwyanelin/Github/like-social-kols/logs/last-auto-heal-date.txt` (locks the 1-per-day circuit breaker!).
-   - **Second**, delete `/Users/dwyanelin/Github/like-social-kols/logs/last-success-date.txt` and `/Users/dwyanelin/Github/like-social-kols/logs/last-run-ts.txt` so `launchd` automatically starts the recovery run on its next 60-second tick.
+1. Run the built-in smart recovery preparation command:
+   ```bash
+   pnpm prepare:rerun
+   ```
+2. What `pnpm prepare:rerun` enforces automatically in code:
+   - Refuses to run if `logs/.launchd.lock` exists or if `logs/last-auto-heal-date.txt` already equals today's `YYYY-MM-DD` (hard **1-per-day** circuit breaker).
+   - Writes today's `YYYY-MM-DD` into `logs/last-auto-heal-date.txt`.
+   - Writes `completedPlatforms` (platforms that already hit 100% or safety cap today) into `logs/one-time-skip-platforms.json` so `index.ts` **automatically skips completed platforms** on this recovery run and only re-runs the incomplete platform(s) (and auto-deletes the one-time file immediately upon startup).
+   - Clears `logs/last-success-date.txt` and `logs/last-run-ts.txt` so `launchd` picks up the recovery run within 60 seconds.
 
 ## Step 5: Report to User
 
