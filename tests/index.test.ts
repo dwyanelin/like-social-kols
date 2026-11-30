@@ -103,6 +103,12 @@ describe('index.ts main orchestration', () => {
     expect(syncYouTubeSecretsToGitHubMock).toHaveBeenCalledOnce();
     expect(validatePlatformSessionsMock).not.toHaveBeenCalled();
     expect(callOrder).toEqual(['fb', 'ig', 'threads', 'yt-api']);
+    expect(autoLikeFacebookMock).toHaveBeenCalledWith({
+      urls: ['https://fb.com/kol1'],
+      maxScrolls: 30,
+      maxClicks: 150,
+      maxSessionClicks: 150,
+    });
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
   });
