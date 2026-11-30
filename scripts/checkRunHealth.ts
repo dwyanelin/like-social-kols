@@ -32,11 +32,15 @@ export interface RunHealthReport {
   mostlyIncomplete: boolean;
   autoHealAlreadyUsedToday: boolean;
   shouldRerunAfterFix: boolean;
+  completedPlatforms: MetaPlatformKey[];
+  incompletePlatforms: MetaPlatformKey[];
   anomalies: string[];
   notifyTitle?: string;
   notifyMessage?: string;
   platforms: Record<MetaPlatformKey, PlatformRunStats>;
 }
+
+export const ONE_TIME_SKIP_FILE = 'one-time-skip-platforms.json';
 
 /**
  * 若同一天的日誌檔包含多次執行（例如修復後補跑），只擷取最後一次「🚀 [...] 開始執行自動按讚...」之後的區段。
@@ -185,12 +189,23 @@ export function analyzeRunLog(
 
   // 偵測疑似前端改版導致選擇器完全失效（某平台掃描了 >= 5 個帳號卻 0 個物件被掃到）
   const zeroScanPlatforms: MetaPlatformKey[] = [];
+  const completedPlatforms: MetaPlatformKey[] = [];
+  const incompletePlatforms: MetaPlatformKey[] = [];
+
   for (const [key, stats] of Object.entries(platforms) as Array<[MetaPlatformKey, PlatformRunStats]>) {
     if (stats.visitedTargets >= 5 && stats.totalItemsScanned === 0 && !stats.reachedSafetyCap) {
       zeroScanPlatforms.push(key);
       anomalies.push(
         `疑似選擇器失效：${key} 造訪了 ${stats.visitedTargets} 個目標但累計掃描物件數為 0`
       );
+    }
+
+    if (stats.totalTargets > 0) {
+      if (stats.effectiveCompletionRatio === 1 && !zeroScanPlatforms.includes(key)) {
+        completedPlatforms.push(key);
+      } else {
+        incompletePlatforms.push(key);
+      }
     }
   }
 
@@ -218,6 +233,8 @@ export function analyzeRunLog(
       mostlyIncomplete,
       autoHealAlreadyUsedToday,
       shouldRerunAfterFix: false,
+      completedPlatforms,
+      incompletePlatforms,
       anomalies,
       notifyTitle: '⚠️ Like Social KOLs：觸發平台風控冷卻',
       notifyMessage: '偵測到 Meta 暫時限制按讚，保護機制已停機冷卻，今日不會自動重跑。',
@@ -238,6 +255,8 @@ export function analyzeRunLog(
       mostlyIncomplete,
       autoHealAlreadyUsedToday,
       shouldRerunAfterFix: false,
+      completedPlatforms,
+      incompletePlatforms,
       anomalies,
       notifyTitle: '🔑 Like Social KOLs：需要重新登入',
       notifyMessage: '偵測到社群登入狀態失效或需驗證，請執行 pnpm login-social 重新登入。',
@@ -258,6 +277,8 @@ export function analyzeRunLog(
       mostlyIncomplete,
       autoHealAlreadyUsedToday,
       shouldRerunAfterFix: false,
+      completedPlatforms,
+      incompletePlatforms,
       anomalies,
       platforms,
     };
@@ -284,6 +305,8 @@ export function analyzeRunLog(
       mostlyIncomplete,
       autoHealAlreadyUsedToday,
       shouldRerunAfterFix: mostlyIncomplete && !autoHealAlreadyUsedToday,
+      completedPlatforms,
+      incompletePlatforms,
       anomalies,
       platforms,
     };
@@ -301,6 +324,8 @@ export function analyzeRunLog(
     mostlyIncomplete: false,
     autoHealAlreadyUsedToday,
     shouldRerunAfterFix: false,
+    completedPlatforms,
+    incompletePlatforms,
     anomalies: [],
     platforms,
   };
@@ -320,13 +345,21 @@ export function sendMacNotification(title: string, message: string): void {
   }
 }
 
-export function parseCliArgs(argv: string[]): { exitCode: number; logFile: string; logDir?: string } {
+export function parseCliArgs(argv: string[]): {
+  exitCode: number;
+  logFile: string;
+  logDir?: string;
+  prepareRerun: boolean;
+} {
   let exitCode = 0;
   let logFile = '';
   let logDir: string | undefined;
+  let prepareRerun = false;
 
   for (const arg of argv) {
-    if (arg.startsWith('--exit-code=')) {
+    if (arg === '--prepare-rerun') {
+      prepareRerun = true;
+    } else if (arg.startsWith('--exit-code=')) {
       exitCode = parseInt(arg.slice('--exit-code='.length), 10) || 0;
     } else if (arg.startsWith('--log-file=')) {
       logFile = arg.slice('--log-file='.length);
@@ -335,7 +368,124 @@ export function parseCliArgs(argv: string[]): { exitCode: number; logFile: strin
     }
   }
 
-  return { exitCode, logFile, logDir };
+  return { exitCode, logFile, logDir, prepareRerun };
+}
+
+/**
+ * 啟動主程式時讀取並立即刪除單次補跑跳過設定（確保只對該次補跑生效，隔天恢復全平台執行）。
+ */
+export function consumeOneTimeRerunSkips(
+  logDir: string = 'logs',
+  today: string = formatLogTimestamp().slice(0, 10)
+): Set<MetaPlatformKey> {
+  const skipFile = path.join(logDir, ONE_TIME_SKIP_FILE);
+  if (!fs.existsSync(skipFile)) {
+    return new Set();
+  }
+
+  try {
+    const raw = fs.readFileSync(skipFile, 'utf8');
+    fs.unlinkSync(skipFile);
+    const parsed = JSON.parse(raw) as { date?: string; skip?: MetaPlatformKey[] };
+    if (parsed.date === today && Array.isArray(parsed.skip)) {
+      return new Set(parsed.skip);
+    }
+  } catch {
+    try {
+      if (fs.existsSync(skipFile)) fs.unlinkSync(skipFile);
+    } catch {
+      // 忽略清理失敗
+    }
+  }
+
+  return new Set();
+}
+
+/**
+ * 供自癒 Agent 呼叫的單次智慧補跑準備工具：
+ * 1. 硬性強制「每日最多補跑 1 次」熔斷保護
+ * 2. 自動將當日已 100% 達標的平台寫入單次跳過清單（只補跑未完成的平台，避免重複開頁與風控風險）
+ * 3. 清除今日執行標記讓 launchd 自動接手補跑
+ */
+export function prepareOneTimeRerun(options: { logDir?: string; now?: Date } = {}): {
+  triggered: boolean;
+  reason?: string;
+  skipPlatforms: MetaPlatformKey[];
+  rerunPlatforms: MetaPlatformKey[];
+} {
+  const logDir = path.resolve(options.logDir || 'logs');
+  const today = formatLogTimestamp(options.now || new Date()).slice(0, 10);
+
+  const lockDir = path.join(logDir, '.launchd.lock');
+  if (fs.existsSync(lockDir)) {
+    const reason = '目前已有執行中的按讚任務 (.launchd.lock 存在)，取消重複觸發。';
+    console.warn(`⚠️ [PrepareRerun] ${reason}`);
+    return { triggered: false, reason, skipPlatforms: [], rerunPlatforms: [] };
+  }
+
+  const autoHealStampFile = path.join(logDir, 'last-auto-heal-date.txt');
+  if (
+    fs.existsSync(autoHealStampFile) &&
+    fs.readFileSync(autoHealStampFile, 'utf8').trim() === today
+  ) {
+    const reason = `今日 (${today}) 已動用過 1 次自動補跑額度，熔斷保護生效，不再重複觸發。`;
+    console.warn(`🛑 [PrepareRerun] ${reason}`);
+    return { triggered: false, reason, skipPlatforms: [], rerunPlatforms: [] };
+  }
+
+  let skipPlatforms: MetaPlatformKey[] = [];
+  let rerunPlatforms: MetaPlatformKey[] = [];
+
+  const dispatchedFile = path.join(logDir, 'last-dispatched-heal.json');
+  const lastHealthFile = path.join(logDir, 'last-run-health.json');
+  const sourceFile = fs.existsSync(dispatchedFile)
+    ? dispatchedFile
+    : fs.existsSync(lastHealthFile)
+      ? lastHealthFile
+      : '';
+
+  if (sourceFile) {
+    try {
+      const report = JSON.parse(fs.readFileSync(sourceFile, 'utf8')) as Partial<RunHealthReport>;
+      if (report.date === today) {
+        skipPlatforms = Array.isArray(report.completedPlatforms) ? report.completedPlatforms : [];
+        rerunPlatforms = Array.isArray(report.incompletePlatforms)
+          ? report.incompletePlatforms
+          : [];
+      }
+    } catch {
+      // 若讀取報告失敗則退回全平台補跑
+    }
+  }
+
+  fs.mkdirSync(logDir, { recursive: true });
+  // 1. 先寫入今日熔斷標記
+  fs.writeFileSync(autoHealStampFile, `${today}\n`, 'utf8');
+
+  // 2. 若有今日已達標完成的平台，寫入單次跳過設定檔
+  const skipFile = path.join(logDir, ONE_TIME_SKIP_FILE);
+  if (skipPlatforms.length > 0) {
+    fs.writeFileSync(
+      skipFile,
+      JSON.stringify({ date: today, skip: skipPlatforms }, null, 2),
+      'utf8'
+    );
+  } else if (fs.existsSync(skipFile)) {
+    fs.unlinkSync(skipFile);
+  }
+
+  // 3. 清除今日執行標記與冷卻時間戳，交由 launchd 下次檢查自動啟動補跑
+  for (const stamp of ['last-success-date.txt', 'last-run-ts.txt']) {
+    const p = path.join(logDir, stamp);
+    if (fs.existsSync(p)) {
+      fs.unlinkSync(p);
+    }
+  }
+
+  console.log(
+    `🩹 [PrepareRerun] 已啟動今日單次智慧補跑 (跳過已完成: ${skipPlatforms.join(', ') || '無'} | 待補跑: ${rerunPlatforms.join(', ') || '全部'})`
+  );
+  return { triggered: true, skipPlatforms, rerunPlatforms };
 }
 
 export function runHealthCheck(options: {
@@ -394,5 +544,9 @@ export function runHealthCheck(options: {
 
 if (require.main === module) {
   const args = parseCliArgs(process.argv.slice(2));
-  runHealthCheck(args);
+  if (args.prepareRerun) {
+    prepareOneTimeRerun({ logDir: args.logDir });
+  } else {
+    runHealthCheck(args);
+  }
 }

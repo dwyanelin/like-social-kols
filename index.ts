@@ -6,6 +6,7 @@ import autoLikeInstagram from './scripts/instagram';
 import autoLikeThreads from './scripts/threads';
 import { validatePlatformSessions, parseUrls, usePersistentProfile, type Platform } from './scripts/utils';
 import { syncYouTubeSecretsToGitHub } from './scripts/syncSecrets';
+import { consumeOneTimeRerunSkips } from './scripts/checkRunHealth';
 
 export async function main(): Promise<void> {
   console.log(`\n🚀 [${new Date().toLocaleString()}] 開始執行自動按讚...`);
@@ -13,11 +14,21 @@ export async function main(): Promise<void> {
   // 本機執行時，若 .env 的 YT_TARGET_URLS 有異動，自動同步至 GitHub Actions Secrets
   syncYouTubeSecretsToGitHub();
 
+  const oneTimeSkips = consumeOneTimeRerunSkips();
+  if (oneTimeSkips.size > 0) {
+    console.log(
+      `🩹 [自癒補跑模式] 自動跳過今日已達標完成的平台: ${Array.from(oneTimeSkips).join(', ')}`
+    );
+  }
+
   const skipYouTube = process.env.SKIP_YOUTUBE === 'true';
   const skipMeta = process.env.SKIP_META === 'true';
-  const skipFacebook = skipMeta || process.env.SKIP_FACEBOOK === 'true';
-  const skipInstagram = skipMeta || process.env.SKIP_INSTAGRAM === 'true';
-  const skipThreads = skipMeta || process.env.SKIP_THREADS === 'true';
+  const skipFacebook =
+    skipMeta || process.env.SKIP_FACEBOOK === 'true' || oneTimeSkips.has('facebook');
+  const skipInstagram =
+    skipMeta || process.env.SKIP_INSTAGRAM === 'true' || oneTimeSkips.has('instagram');
+  const skipThreads =
+    skipMeta || process.env.SKIP_THREADS === 'true' || oneTimeSkips.has('threads');
 
   const fbUrls = skipFacebook ? [] : parseUrls('FB_TARGET_URLS');
   const ytUrls = skipYouTube ? [] : parseUrls('YT_TARGET_URLS');
