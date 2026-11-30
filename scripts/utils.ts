@@ -261,16 +261,23 @@ export interface GotoRetryOptions {
 }
 
 /**
+ * 判斷是否為瀏覽器視窗／Context 已被關閉（例如使用者手動關掉 Chrome 視窗），此時不應重試或誤判為斷網。
+ */
+export function isBrowserClosedError(error: unknown): boolean {
+  if (!error) return false;
+  const msg = (error as { message?: string }).message || String(error);
+  return /Target page, context or browser has been closed|Browser has been closed/i.test(msg);
+}
+
+/**
  * 判斷是否屬於導頁逾時或暫時性網路中斷（可重試或略過單一目標，不應直接炸毀整批任務）。
  */
 export function isTransientNavigationError(error: unknown): boolean {
-  if (!error) return false;
+  if (!error || isBrowserClosedError(error)) return false;
   const err = error as { name?: string; message?: string };
   if (err.name === 'TimeoutError') return true;
   const msg = err.message || String(error);
-  return /Timeout \d+ms exceeded|net::ERR_|Execution context was destroyed|Target page, context or browser has been closed/i.test(
-    msg
-  );
+  return /Timeout \d+ms exceeded|net::ERR_|Execution context was destroyed/i.test(msg);
 }
 
 /**

@@ -19,6 +19,7 @@ export default defineConfig({
         'scripts/syncSecrets.ts',
         'scripts/setupLaunchd.ts',
         'scripts/exportState.ts',
+        'scripts/checkRunHealth.ts',
       ],
       thresholds: {
         statements: 90,
