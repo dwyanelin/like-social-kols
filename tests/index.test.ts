@@ -10,6 +10,7 @@ const {
   validatePlatformSessionsMock,
   usePersistentProfileMock,
   syncYouTubeSecretsToGitHubMock,
+  consumeOneTimeRerunSkipsMock,
 } = vi.hoisted(() => ({
   autoLikeFacebookMock: vi.fn(),
   autoLikeYouTubeMock: vi.fn(),
@@ -20,6 +21,7 @@ const {
   validatePlatformSessionsMock: vi.fn(),
   usePersistentProfileMock: vi.fn(),
   syncYouTubeSecretsToGitHubMock: vi.fn(),
+  consumeOneTimeRerunSkipsMock: vi.fn(),
 }));
 
 vi.mock('../scripts/facebook', () => ({ default: autoLikeFacebookMock }));
@@ -32,6 +34,9 @@ vi.mock('../scripts/instagram', () => ({ default: autoLikeInstagramMock }));
 vi.mock('../scripts/threads', () => ({ default: autoLikeThreadsMock }));
 vi.mock('../scripts/syncSecrets', () => ({
   syncYouTubeSecretsToGitHub: syncYouTubeSecretsToGitHubMock,
+}));
+vi.mock('../scripts/checkRunHealth', () => ({
+  consumeOneTimeRerunSkips: consumeOneTimeRerunSkipsMock,
 }));
 vi.mock('../scripts/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../scripts/utils')>();
@@ -71,6 +76,7 @@ describe('index.ts main orchestration', () => {
     autoLikeYouTubeViaApiMock.mockResolvedValue({ likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 });
     hasYouTubeApiCredentialsMock.mockReturnValue(false);
     usePersistentProfileMock.mockReturnValue(false);
+    consumeOneTimeRerunSkipsMock.mockReturnValue(new Set());
     validatePlatformSessionsMock.mockReturnValue({
       facebook: true,
       youtube: true,
@@ -170,5 +176,19 @@ describe('index.ts main orchestration', () => {
       maxVideos: 100,
     });
     expect(process.exitCode).toBe(1);
+  });
+
+  it('skips already-completed platforms during one-time smart recovery rerun', async () => {
+    process.env.FB_TARGET_URLS = 'https://fb.com/kol1';
+    process.env.IG_TARGET_URLS = 'https://ig.com/kol2';
+    process.env.THREADS_TARGET_URLS = 'https://threads.com/@kol3';
+    usePersistentProfileMock.mockReturnValue(true);
+    consumeOneTimeRerunSkipsMock.mockReturnValue(new Set(['facebook', 'instagram']));
+
+    await main();
+
+    expect(autoLikeFacebookMock).not.toHaveBeenCalled();
+    expect(autoLikeInstagramMock).not.toHaveBeenCalled();
+    expect(autoLikeThreadsMock).toHaveBeenCalledOnce();
   });
 });
