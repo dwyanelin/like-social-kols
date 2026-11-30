@@ -12,6 +12,7 @@ vi.mock('child_process', () => ({
 import {
   LABEL,
   LOG_RETENTION_DAYS,
+  WAKE_STABILIZE_SECONDS,
   buildRunnerCommand,
   buildPlistContent,
   setupLaunchd,
@@ -23,7 +24,7 @@ describe('scripts/setupLaunchd', () => {
   });
 
   describe('buildRunnerCommand', () => {
-    it('includes stamp check, 20h cooldown check, lock dir, network check, 14-day log cleanup, and daily log redirection', () => {
+    it('includes stamp check, 20h cooldown check, lock dir, 2-stage network stabilization, 14-day cleanup, and caffeinate', () => {
       const cmd = buildRunnerCommand('/tmp/logs');
       expect(cmd).toContain('TODAY=$(date +%Y-%m-%d)');
       expect(cmd).toContain('NOW_TS=$(date +%s)');
@@ -32,17 +33,22 @@ describe('scripts/setupLaunchd', () => {
       expect(cmd).toContain('-lt 72000');
       expect(cmd).toContain('/tmp/logs/.launchd.lock');
       expect(cmd).toContain('https://www.facebook.com');
+      expect(cmd).toContain(`sleep ${WAKE_STABILIZE_SECONDS}`);
+      expect(cmd).toContain('https://www.instagram.com');
       expect(cmd).toContain(
         `find "/tmp/logs" -maxdepth 1 -type f -name 'launchd-????-??-??.log' -mtime +${LOG_RETENTION_DAYS} -delete`
       );
       expect(cmd).toContain('ln -sf "launchd-$TODAY.log" "/tmp/logs/launchd-latest.log"');
-      expect(cmd).toContain('pnpm start:meta >> "/tmp/logs/launchd-$TODAY.log" 2>&1');
+      expect(cmd).toContain(
+        '/usr/bin/caffeinate -i pnpm start:meta >> "/tmp/logs/launchd-$TODAY.log" 2>&1'
+      );
     });
 
-    it('supports custom minCooldownSeconds and logRetentionDays', () => {
-      const cmd = buildRunnerCommand('/tmp/logs', 3600, 30);
+    it('supports custom minCooldownSeconds, logRetentionDays, and wakeStabilizeSeconds', () => {
+      const cmd = buildRunnerCommand('/tmp/logs', 3600, 30, 8);
       expect(cmd).toContain('-lt 3600');
       expect(cmd).toContain('-mtime +30 -delete');
+      expect(cmd).toContain('sleep 8');
     });
   });
 

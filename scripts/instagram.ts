@@ -3,9 +3,15 @@ import {
   saveStorageState,
   parseUrls,
   validatePlatformSessions,
+  getContextPlatformSessions,
   humanDelayMs,
   jitter,
   formatLogTimestamp,
+  MAX_CONSECUTIVE_NAV_FAILURES,
+  isTransientNavigationError,
+  gotoWithRetry,
+  waitForPageSignals,
+  classifyPageAuthState,
 } from './utils';
 import 'dotenv/config';
 
@@ -20,6 +26,24 @@ export interface InstagramOptions {
   /** (相容舊參數) 每個帳號最多處理幾則貼文 */
   maxPosts?: number;
 }
+
+const IG_CHECKPOINT_URL_RE = /\/(challenge|accounts\/login|checkpoint|two_factor)\b/i;
+
+const IG_LOGGED_IN_NAV_SELECTOR = [
+  'svg[aria-label="首頁"]',
+  'svg[aria-label="Home"]',
+  'a[href="/direct/inbox/"]',
+  'svg[aria-label="通知"]',
+  'svg[aria-label="Notifications"]',
+  'svg[aria-label="新貼文"]',
+  'svg[aria-label="New post"]',
+].join(', ');
+
+const IG_LOGIN_WALL_SELECTOR = [
+  'input[name="username"]',
+  'form#loginForm',
+  'a[href*="/accounts/login/"]',
+].join(', ');
 
 // IG 貼文視窗的主按讚按鈕是 24x24 的 svg[aria-label="讚"]（已按過 = 「收回讚」），
 // 留言的讚是 12x12 小 svg，用尺寸 >= 20 過濾
@@ -81,9 +105,25 @@ export async function autoLikeInstagram({
 
   let totalSessionClicks = 0;
   let consecutiveBlockedClicks = 0;
+  let consecutiveNavFailures = 0;
   let rateLimitedAbort = false;
+  let authFailed = false;
 
   try {
+    // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若已缺漏或過期立即秒停
+    const initialSessions = await getContextPlatformSessions(context);
+    if (!initialSessions.instagram) {
+      console.error(
+        '🚫 [IG] 偵測到瀏覽器缺少有效的 Instagram 登入 Cookie（sessionid），立即中止 Instagram 任務！'
+      );
+      console.error(
+        '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+      );
+      authFailed = true;
+      process.exitCode = 1;
+      return;
+    }
+
     for (let uIdx = 0; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
@@ -95,38 +135,84 @@ export async function autoLikeInstagram({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [IG] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
 
-      console.log('⏳ [IG] 正在等待頁面載入內容...');
       try {
-        await page.waitForSelector('a[href*="/p/"], a[href*="/reel/"]', { timeout: 10000 });
-      } catch {
-        // 交給下方檢查處理
-      }
-      await page.waitForTimeout(2000);
+        await gotoWithRetry(page, targetUrl);
+        consecutiveNavFailures = 0;
 
-      // 未登入 / 風控 Checkpoint 偵測（未登入的公開 IG 個人頁仍會顯示貼文縮圖且未必出現 username 輸入框，
-      // 因此改以「缺少已登入左側導覽列」作為未登入依據，避免空轉掃描）
-      const currentUrl = page.url();
-      const isCheckpoint = /\/(challenge|accounts\/login|checkpoint|two_factor)\b/i.test(currentUrl);
-      const loggedInNav = await page.$(
-        'svg[aria-label="首頁"], svg[aria-label="Home"], a[href="/direct/inbox/"], svg[aria-label="通知"], svg[aria-label="Notifications"]'
-      );
+        console.log('⏳ [IG] 正在等待頁面載入內容...');
+        // 先同步競速等待「已登入導覽列」或「登入牆／Checkpoint 轉址」，1~2 秒內即可抓到未登入，不再傻等 10 秒貼文逾時
+        await waitForPageSignals(page, {
+          readySelector: IG_LOGGED_IN_NAV_SELECTOR,
+          loginWallSelector: IG_LOGIN_WALL_SELECTOR,
+          checkpointUrlPattern: IG_CHECKPOINT_URL_RE,
+          timeoutMs: 8000,
+        });
+        await page.waitForTimeout(800);
 
-      if (isCheckpoint || !loggedInNav) {
-        if (isCheckpoint) {
-          console.error(
-            `🚫 [IG] 偵測到安全驗證或登入轉址 (${currentUrl})！為保護帳號立即中止 Instagram 任務。`
-          );
-        } else {
-          console.error('🚫 [IG] 偵測到未登入狀態（找不到已登入導覽列）！Instagram session 已失效，中止 Instagram 任務。');
+        const liveSessions = await getContextPlatformSessions(context);
+        const hasLoggedInNav = (await page.$(IG_LOGGED_IN_NAV_SELECTOR)) !== null;
+        const hasLoginWall = (await page.$(IG_LOGIN_WALL_SELECTOR)) !== null;
+        let verdict = classifyPageAuthState({
+          currentUrl: page.url(),
+          checkpointUrlPattern: IG_CHECKPOINT_URL_RE,
+          hasValidCookie: liveSessions.instagram,
+          hasLoggedInNav,
+          hasLoginWall,
+        });
+
+        // 關鍵防誤判：若單一頁面既沒有導覽列也沒有登入牆（例如網路卡頓空白頁、帳號停用／找不到頁面），
+        // 退回 IG 首頁二次確認，避免把單一異常頁面誤判成「整個 IG 登出」而殺掉後續所有目標！
+        if (verdict === 'inconclusive') {
+          await gotoWithRetry(page, 'https://www.instagram.com/', { timeoutMs: 20000, retries: 1 });
+          await waitForPageSignals(page, {
+            readySelector: IG_LOGGED_IN_NAV_SELECTOR,
+            loginWallSelector: IG_LOGIN_WALL_SELECTOR,
+            checkpointUrlPattern: IG_CHECKPOINT_URL_RE,
+            timeoutMs: 8000,
+          });
+          const homeSessions = await getContextPlatformSessions(context);
+          const homeNav = (await page.$(IG_LOGGED_IN_NAV_SELECTOR)) !== null;
+          const homeWall = (await page.$(IG_LOGIN_WALL_SELECTOR)) !== null;
+          const homeVerdict = classifyPageAuthState({
+            currentUrl: page.url(),
+            checkpointUrlPattern: IG_CHECKPOINT_URL_RE,
+            hasValidCookie: homeSessions.instagram,
+            hasLoggedInNav: homeNav,
+            hasLoginWall: homeWall,
+          });
+
+          if (homeVerdict === 'authenticated') {
+            console.warn(
+              `[${formatLogTimestamp()}] ⚠️ [IG] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
+            );
+            continue;
+          }
+          if (homeVerdict === 'inconclusive') {
+            throw new Error('TimeoutError: Instagram 首頁亦未載入導覽列（疑似網路連線不穩）');
+          }
+          verdict = homeVerdict;
         }
-        console.error(
-          '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
-        );
-        process.exitCode = 1;
-        break;
-      }
+
+        if (verdict === 'checkpoint' || verdict === 'logged_out') {
+          if (verdict === 'checkpoint') {
+            console.error(
+              `🚫 [IG] 偵測到安全驗證或登入轉址 (${page.url()})！為保護帳號立即中止 Instagram 任務。`
+            );
+          } else {
+            console.error('🚫 [IG] 偵測到未登入狀態！Instagram session 已失效，立即中止 Instagram 任務。');
+          }
+          console.error(
+            '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+          );
+          authFailed = true;
+          process.exitCode = 1;
+          break;
+        }
+
+        // 已確認登入有效後，再等待個人頁貼文格狀縮圖載入
+        await page.waitForSelector('a[href*="/p/"], a[href*="/reel/"]', { timeout: 6000 }).catch(() => null);
+        await page.waitForTimeout(1200);
 
       const seenHrefs = new Set<string>();
       let clickCount = 0;
@@ -375,12 +461,33 @@ export async function autoLikeInstagram({
           `ℹ️ [IG] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或尚無貼文。`
         );
       }
+      } catch (targetErr) {
+        consecutiveNavFailures++;
+        const reason = (targetErr as Error).message || String(targetErr);
+        if (isTransientNavigationError(targetErr)) {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [IG] 目標載入逾時或網路瞬斷（重試後仍失敗），略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${targetUrl}`
+          );
+        } else {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [IG] 處理目標時發生錯誤，略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${reason}`
+          );
+        }
+
+        if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+          console.error(
+            `\n🛑 [IG] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 個目標皆無法正常載入，判斷目前網路連線中斷，提早結束 Instagram 任務。`
+          );
+          process.exitCode = 1;
+          break;
+        }
+      }
     }
   } catch (error) {
     console.error('❌ Instagram 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    if (!process.exitCode) {
+    if (!authFailed) {
       await saveStorageState(context);
     }
     await session.close();

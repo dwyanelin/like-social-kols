@@ -3,9 +3,15 @@ import {
   saveStorageState,
   parseUrls,
   validatePlatformSessions,
+  getContextPlatformSessions,
   humanDelayMs,
   jitter,
   formatLogTimestamp,
+  MAX_CONSECUTIVE_NAV_FAILURES,
+  isTransientNavigationError,
+  gotoWithRetry,
+  waitForPageSignals,
+  classifyPageAuthState,
 } from './utils';
 import 'dotenv/config';
 
@@ -19,6 +25,8 @@ export interface ThreadsOptions {
   maxSessionClicks?: number;
 }
 
+const THREADS_CHECKPOINT_URL_RE = /\/(login|challenge|checkpoint|two_factor)\b/i;
+
 const LOGGED_IN_SELECTOR = [
   'a[href="/activity"]',
   'a[href="/liked/"]',
@@ -29,6 +37,8 @@ const LOGGED_IN_SELECTOR = [
   'svg[aria-label="首頁"]',
   'svg[aria-label="Home"]',
 ].join(', ');
+
+const THREADS_LOGIN_WALL_SELECTOR = 'a[href*="/login"], input[autocomplete="username"]';
 
 export async function autoLikeThreads({
   urls,
@@ -85,9 +95,101 @@ export async function autoLikeThreads({
 
   let totalSessionClicks = 0;
   let consecutiveBlockedClicks = 0;
+  let consecutiveNavFailures = 0;
   let rateLimitedAbort = false;
+  let authFailed = false;
+  let ssoAttempted = false;
+
+  const inspectThreadsDomAuth = async () =>
+    page.evaluate(navSelector => {
+      const loginAnchors = Array.from(document.querySelectorAll('a[href*="/login"]'));
+      const hasGuestLoginBtn =
+        loginAnchors.some(a => !a.closest('div[data-pressable-container="true"]')) ||
+        document.querySelector('input[autocomplete="username"]') !== null;
+      const hasNav = document.querySelector(navSelector) !== null && !hasGuestLoginBtn;
+      const bodyText = document.body ? document.body.innerText : '';
+      const isPageUnavailable =
+        /很抱歉，此頁面無法使用|頁面無法顯示|Sorry, this page isn't available|This page isn't available/i.test(
+          bodyText
+        );
+      return { hasNav, hasGuestLoginBtn, isPageUnavailable };
+    }, LOGGED_IN_SELECTOR);
+
+  const tryInstagramSsoOnce = async (): Promise<boolean> => {
+    if (ssoAttempted) return false;
+    ssoAttempted = true;
+    console.log('🔄 [Threads] 偵測到尚未登入，嘗試使用 Instagram 連動一鍵登入（單次）...');
+    try {
+      await gotoWithRetry(page, 'https://www.threads.com/login', { timeoutMs: 20000, retries: 1 });
+      await page.waitForTimeout(3500);
+
+      const beforeClick = await inspectThreadsDomAuth();
+      if (beforeClick.hasNav && !THREADS_CHECKPOINT_URL_RE.test(page.url())) {
+        await saveStorageState(context);
+        return true;
+      }
+
+      const ssoClicked = await page.evaluate(() => {
+        const btns = document.querySelectorAll('div[role="button"]');
+        for (const b of btns) {
+          const txt = (b.textContent || '').trim();
+          if (
+            txt &&
+            txt !== '登入' &&
+            txt !== 'Log in' &&
+            txt !== '回報問題' &&
+            txt !== 'Report a problem'
+          ) {
+            (b as HTMLElement).click();
+            return true;
+          }
+        }
+        return false;
+      });
+
+      if (ssoClicked) {
+        await page.waitForTimeout(6000);
+        const afterClickSessions = await getContextPlatformSessions(context);
+        const afterClickDom = await inspectThreadsDomAuth();
+        if (afterClickSessions.threads || afterClickDom.hasNav) {
+          await saveStorageState(context);
+          return true;
+        }
+      }
+    } catch {
+      // 交給呼叫端判定未登入
+    }
+    return false;
+  };
 
   try {
+    // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若 Threads 與 IG 皆無有效登入則立即秒停
+    const initialSessions = await getContextPlatformSessions(context);
+    if (!initialSessions.threads && !initialSessions.instagram) {
+      console.error(
+        '🚫 [Threads] 偵測到瀏覽器缺少有效的 Threads 與 Instagram 登入 Cookie（sessionid），立即中止 Threads 任務！'
+      );
+      console.error(
+        '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+      );
+      authFailed = true;
+      process.exitCode = 1;
+      return;
+    }
+
+    if (!initialSessions.threads && initialSessions.instagram) {
+      const ssoOk = await tryInstagramSsoOnce();
+      if (!ssoOk) {
+        console.error('🚫 [Threads] Instagram 連動登入失敗！Threads session 已失效，立即中止 Threads 任務。');
+        console.error(
+          '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+        );
+        authFailed = true;
+        process.exitCode = 1;
+        return;
+      }
+    }
+
     for (let uIdx = 0; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
@@ -99,79 +201,111 @@ export async function autoLikeThreads({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [Threads] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
 
-      console.log('⏳ [Threads] 正在等待頁面載入內容...');
       try {
-        await page.waitForSelector('div[data-pressable-container="true"]', { timeout: 10000 });
-      } catch {
-        // 交給下方檢查處理
-      }
-      await page.waitForTimeout(2500);
+        await gotoWithRetry(page, targetUrl);
+        consecutiveNavFailures = 0;
 
-      // 未登入偵測：若找不到已登入導覽列，先區分「帳號不存在/未開通(404)」與「真的未登入」
-      let loggedIn = await page.$(LOGGED_IN_SELECTOR);
-      if (!loggedIn) {
-        const hasLoginLink = await page.$('a[href*="/login"]');
-        const hasPosts = await page.$('div[data-pressable-container="true"]');
-        if (!hasLoginLink && !hasPosts) {
+        console.log('⏳ [Threads] 正在等待頁面載入內容...');
+        await waitForPageSignals(page, {
+          readySelector: `div[data-pressable-container="true"], ${LOGGED_IN_SELECTOR}`,
+          loginWallSelector: THREADS_LOGIN_WALL_SELECTOR,
+          checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+          timeoutMs: 8000,
+        });
+        await page.waitForTimeout(1000);
+
+        let liveSessions = await getContextPlatformSessions(context);
+        let domAuth = await inspectThreadsDomAuth();
+
+        // 若該帳號尚未開通 Threads 或網址 404（且並未出現訪客登入按鈕、Cookie 有效），直接快速略過
+        if (domAuth.isPageUnavailable && !domAuth.hasGuestLoginBtn && liveSessions.threads) {
           console.log('⚠️ [Threads] 此帳號可能尚未開通 Threads 或網址不存在，跳過。');
           continue;
         }
 
-        console.log('🔄 [Threads] 偵測到尚未登入，嘗試使用 Instagram 連動一鍵登入...');
-        try {
-          await page.goto('https://www.threads.com/login', { waitUntil: 'domcontentloaded' });
-          await page.waitForTimeout(4000);
-          if (await page.$(LOGGED_IN_SELECTOR)) {
-            loggedIn = await page.$(LOGGED_IN_SELECTOR);
-            await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-            await page
-              .waitForSelector('div[data-pressable-container="true"]', { timeout: 10000 })
-              .catch(() => {});
-            await page.waitForTimeout(2000);
-          } else {
-            const ssoClicked = await page.evaluate(() => {
-              const btns = document.querySelectorAll('div[role="button"]');
-              for (const b of btns) {
-                const txt = (b.textContent || '').trim();
-                if (
-                  txt &&
-                  txt !== '登入' &&
-                  txt !== 'Log in' &&
-                  txt !== '回報問題' &&
-                  txt !== 'Report a problem'
-                ) {
-                  (b as HTMLElement).click();
-                  return true;
-                }
-              }
-              return false;
-            });
-            if (ssoClicked) {
-              await page.waitForTimeout(7000);
-              await saveStorageState(context);
-              await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
-              await page
-                .waitForSelector('div[data-pressable-container="true"]', { timeout: 10000 })
-                .catch(() => {});
-              await page.waitForTimeout(2500);
-              loggedIn = await page.$(LOGGED_IN_SELECTOR);
-            }
-          }
-        } catch {
-          // 交給下方報錯處理
-        }
-      }
+        let verdict = classifyPageAuthState({
+          currentUrl: page.url(),
+          checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+          hasValidCookie: liveSessions.threads,
+          hasLoggedInNav: domAuth.hasNav,
+          hasLoginWall: domAuth.hasGuestLoginBtn,
+        });
 
-      if (!loggedIn) {
-        console.error('🚫 [Threads] 偵測到未登入狀態！Threads session 已失效，中止 Threads 任務。');
-        console.error(
-          '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
-        );
-        process.exitCode = 1;
-        break;
-      }
+        // 若單一頁面既無導覽列也無登入按鈕（空白或異常頁），退回 Threads 首頁二次確認，絕不誤判登出
+        if (verdict === 'inconclusive') {
+          await gotoWithRetry(page, 'https://www.threads.com/', { timeoutMs: 20000, retries: 1 });
+          await waitForPageSignals(page, {
+            readySelector: LOGGED_IN_SELECTOR,
+            loginWallSelector: THREADS_LOGIN_WALL_SELECTOR,
+            checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+            timeoutMs: 8000,
+          });
+          liveSessions = await getContextPlatformSessions(context);
+          const homeDom = await inspectThreadsDomAuth();
+          const homeVerdict = classifyPageAuthState({
+            currentUrl: page.url(),
+            checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+            hasValidCookie: liveSessions.threads,
+            hasLoggedInNav: homeDom.hasNav,
+            hasLoginWall: homeDom.hasGuestLoginBtn,
+          });
+
+          if (homeVerdict === 'authenticated') {
+            console.warn(
+              `[${formatLogTimestamp()}] ⚠️ [Threads] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
+            );
+            continue;
+          }
+          if (homeVerdict === 'inconclusive') {
+            throw new Error('TimeoutError: Threads 首頁亦未載入導覽列（疑似網路連線不穩）');
+          }
+          verdict = homeVerdict;
+        }
+
+        // 若伺服器端撤銷了 Threads session，但 IG session 仍有效且尚未試過 SSO，給予唯一一次連動登入機會
+        if (verdict === 'logged_out' && liveSessions.instagram && !ssoAttempted) {
+          const ssoRecovered = await tryInstagramSsoOnce();
+          if (ssoRecovered) {
+            await gotoWithRetry(page, targetUrl);
+            await waitForPageSignals(page, {
+              readySelector: 'div[data-pressable-container="true"]',
+              loginWallSelector: THREADS_LOGIN_WALL_SELECTOR,
+              checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+              timeoutMs: 8000,
+            });
+            liveSessions = await getContextPlatformSessions(context);
+            domAuth = await inspectThreadsDomAuth();
+            verdict = classifyPageAuthState({
+              currentUrl: page.url(),
+              checkpointUrlPattern: THREADS_CHECKPOINT_URL_RE,
+              hasValidCookie: liveSessions.threads || domAuth.hasNav,
+              hasLoggedInNav: domAuth.hasNav,
+              hasLoginWall: domAuth.hasGuestLoginBtn,
+            });
+          }
+        }
+
+        if (verdict === 'checkpoint' || verdict === 'logged_out') {
+          if (verdict === 'checkpoint') {
+            console.error(
+              `🚫 [Threads] 偵測到安全驗證或登入轉址 (${page.url()})！為保護帳號立即中止 Threads 任務。`
+            );
+          } else {
+            console.error('🚫 [Threads] 偵測到未登入狀態！Threads session 已失效，立即中止 Threads 任務。');
+          }
+          console.error(
+            '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+          );
+          authFailed = true;
+          process.exitCode = 1;
+          break;
+        }
+
+        await page
+          .waitForSelector('div[data-pressable-container="true"]', { timeout: 5000 })
+          .catch(() => null);
+        await page.waitForTimeout(1200);
 
       let clickCount = 0;
       let validPostLikeCount = 0;
@@ -341,12 +475,33 @@ export async function autoLikeThreads({
           `ℹ️ [Threads] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或尚無貼文。`
         );
       }
+      } catch (targetErr) {
+        consecutiveNavFailures++;
+        const reason = (targetErr as Error).message || String(targetErr);
+        if (isTransientNavigationError(targetErr)) {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [Threads] 目標載入逾時或網路瞬斷（重試後仍失敗），略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${targetUrl}`
+          );
+        } else {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [Threads] 處理目標時發生錯誤，略過此目標 [連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}]: ${reason}`
+          );
+        }
+
+        if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+          console.error(
+            `\n🛑 [Threads] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 個目標皆無法正常載入，判斷目前網路連線中斷，提早結束 Threads 任務。`
+          );
+          process.exitCode = 1;
+          break;
+        }
+      }
     }
   } catch (error) {
     console.error('❌ Threads 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    if (!process.exitCode) {
+    if (!authFailed) {
       await saveStorageState(context);
     }
     await session.close();
