@@ -49,6 +49,10 @@ export function buildRunnerCommand(
     `echo "$NOW_TS" > "${lastRunTsFile}"`,
     `ln -sf "launchd-$TODAY.log" "${latestLogLink}"`,
     `/usr/bin/caffeinate -i pnpm start:meta >> "${dailyLogFile}" 2>&1`,
+    'RUN_EXIT=$?',
+    // 7. 任務完整結束後立即執行 0-Token 健康分析：正常則安靜收工；登入失效／限流發桌面通知；程式或中斷異常寫入 pending-heal-request.json 喚醒 Agent
+    `pnpm check:health --exit-code="$RUN_EXIT" --log-file="${dailyLogFile}" >> "${dailyLogFile}" 2>&1 || true`,
+    'exit $RUN_EXIT',
   ].join('; ');
 }
 
