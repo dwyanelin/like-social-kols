@@ -16,8 +16,53 @@ const VIDEO_LINK_SELECTOR = [
   'ytd-grid-video-renderer a[href*="/watch?v="]',
 ].join(', ');
 
+// Shorts 分頁內的短影音卡片連結
+const SHORTS_LINK_SELECTOR = [
+  'ytm-shorts-lockup-view-model a[href*="/shorts/"]',
+  'ytd-rich-item-renderer a[href*="/shorts/"]',
+  'a[href^="/shorts/"]',
+].join(', ');
+
 // 嚴格只鎖定 like-button-view-model 內的按讚鈕，絕不匹配 segmented-like-dislike-button-view-model 內的倒讚鈕！
 const LIKE_BUTTON_BASE_SELECTOR = 'ytd-watch-metadata like-button-view-model button';
+
+/** 將頻道網址轉換為對應的 `/shorts` 分頁網址；若原本已是 `/shorts` 或非頻道網址則回傳 null */
+export function toShortsTabUrl(targetUrl: string): string | null {
+  try {
+    const parsed = new URL(targetUrl);
+    const decodedPath = decodeURIComponent(parsed.pathname).replace(/\/+$/, '');
+    const match = decodedPath.match(/^\/(@[^/]+|channel\/[^/]+)(?:\/(videos|streams|featured|shorts))?$/);
+    if (!match || match[2] === 'shorts') return null;
+    parsed.pathname = `/${encodeURI(match[1])}/shorts`;
+    parsed.search = '';
+    return parsed.toString();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * 將從頁面上擷取的 `/watch?v=<id>` 或 `/shorts/<id>` 連結去重，
+ * 並統一轉為 `/watch?v=<id>` 標準觀看頁路徑（讓 Shorts 也能共用標準觀看頁的安全按讚按鈕選擇器）。
+ */
+export function normalizeYouTubeWatchHrefs(rawHrefs: (string | null | undefined)[]): string[] {
+  const seen = new Set<string>();
+  const result: string[] = [];
+  for (const href of rawHrefs) {
+    if (!href) continue;
+    let id: string | null = null;
+    if (href.includes('/watch')) {
+      id = new URLSearchParams(href.split('?')[1] || '').get('v');
+    } else {
+      const shortsMatch = href.match(/\/shorts\/([A-Za-z0-9_-]{6,})/);
+      if (shortsMatch) id = shortsMatch[1];
+    }
+    if (!id || seen.has(id)) continue;
+    seen.add(id);
+    result.push(`/watch?v=${id}`);
+  }
+  return result;
+}
 
 export async function autoLikeYouTube({ urls, maxVideos = 100 }: YouTubeOptions): Promise<void> {
   if (!urls || urls.length === 0) {
@@ -25,7 +70,7 @@ export async function autoLikeYouTube({ urls, maxVideos = 100 }: YouTubeOptions)
     return;
   }
 
-  console.log(`🤖 啟動 YouTube 自動按讚，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支影片)...`);
+  console.log(`🤖 啟動 YouTube 自動按讚，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts)...`);
 
   const session = await createSession();
   const { page } = session;
@@ -37,14 +82,13 @@ export async function autoLikeYouTube({ urls, maxVideos = 100 }: YouTubeOptions)
 
       console.log('⏳ [YT] 正在等待頁面載入內容...');
       try {
-        await page.waitForSelector(VIDEO_LINK_SELECTOR, { timeout: 15000 });
+        await page.waitForSelector(VIDEO_LINK_SELECTOR, { timeout: 10000 });
       } catch {
-        // 交給下方的數量檢查來回報
+        // 交給下方的數量檢查與 Shorts fallback 處理
       }
       await page.waitForTimeout(2000);
 
       // 未登入偵測：頁面出現「登入」按鈕且沒有頭像。
-      // 未登入時點讚只會跳出登入視窗、讚不會真的送出，繼續跑只是假成功
       const signedOut = await page.evaluate(() => {
         const avatar = document.querySelector('#avatar-btn');
         const signInLink = document.querySelector('a[href*="accounts.google.com/ServiceLogin"]');
@@ -57,35 +101,52 @@ export async function autoLikeYouTube({ urls, maxVideos = 100 }: YouTubeOptions)
         break;
       }
 
-      // 如果需要超過 30 支影片，先多次捲動頁面載入更多
-      if (maxVideos > 30) {
-        const extraScrolls = Math.ceil((maxVideos - 30) / 30);
-        for (let s = 0; s < extraScrolls; s++) {
-          await page.evaluate(() => window.scrollBy(0, 2500));
-          await page.waitForTimeout(1500);
+      const scrollForMore = async () => {
+        if (maxVideos > 30) {
+          const extraScrolls = Math.ceil((maxVideos - 30) / 30);
+          for (let s = 0; s < extraScrolls; s++) {
+            await page.evaluate(() => window.scrollBy(0, 2500));
+            await page.waitForTimeout(1500);
+          }
         }
+      };
+
+      await scrollForMore();
+
+      const rawVideoHrefs = await page.$$eval(VIDEO_LINK_SELECTOR, els =>
+        els.map(el => el.getAttribute('href')),
+      );
+      let videoHrefs = normalizeYouTubeWatchHrefs(rawVideoHrefs);
+
+      // 規則：若無一般影片 (videos)，自動轉往該頻道的 Shorts 分頁按讚
+      if (videoHrefs.length === 0) {
+        const shortsUrl = toShortsTabUrl(targetUrl);
+        if (shortsUrl) {
+          console.log(`ℹ️ [YT] 此頻道無一般影片 (videos)，轉而前往 Shorts 分頁: ${shortsUrl}`);
+          await page.goto(shortsUrl, { waitUntil: 'domcontentloaded' });
+          try {
+            await page.waitForSelector(SHORTS_LINK_SELECTOR, { timeout: 10000 });
+          } catch {
+            // 交給下方數量檢查回報
+          }
+          await page.waitForTimeout(2000);
+          await scrollForMore();
+          const rawShortsHrefs = await page.$$eval(SHORTS_LINK_SELECTOR, els =>
+            els.map(el => el.getAttribute('href')),
+          );
+          videoHrefs = normalizeYouTubeWatchHrefs(rawShortsHrefs);
+          if (videoHrefs.length > 0) {
+            console.log(`🎬 [YT] Shorts 分頁找到 ${videoHrefs.length} 支 Shorts，準備處理前 ${maxVideos} 支...`);
+          }
+        }
+      } else {
+        console.log(`🎥 [YT] 頁面上找到 ${videoHrefs.length} 支一般影片，準備處理前 ${maxVideos} 支...`);
       }
 
-      // 一個影片卡片內會有多個連結（縮圖 + 標題），用 watch id 去重
-      const videoHrefs: string[] = await page.$$eval(VIDEO_LINK_SELECTOR, els => {
-        const seen = new Set<string>();
-        const hrefs: string[] = [];
-        for (const el of els) {
-          const href = el.getAttribute('href');
-          if (!href) continue;
-          const id = new URLSearchParams(href.split('?')[1] || '').get('v');
-          if (!id || seen.has(id)) continue;
-          seen.add(id);
-          hrefs.push(href);
-        }
-        return hrefs;
-      });
-
-      console.log(`🎥 [YT] 頁面上找到 ${videoHrefs.length} 支影片，準備處理前 ${maxVideos} 支...`);
       const targets = videoHrefs.slice(0, maxVideos);
 
       if (targets.length === 0) {
-        console.log('⚠️ [YT] 在頻道頁面上找不到任何影片，可能是選擇器失效或頁面未載入。');
+        console.log('⚠️ [YT] 在頻道影片與 Shorts 分頁皆找不到任何內容，跳過。');
         continue;
       }
 

@@ -20,6 +20,12 @@ export interface YouTubeApiResult {
   estimatedUnitsUsed: number;
 }
 
+export interface DerivedChannelPlaylists {
+  videos: string | null;
+  shorts: string | null;
+  uploads: string;
+}
+
 export class YouTubeApiError extends Error {
   status: number;
   body: string;
@@ -49,13 +55,48 @@ export function isQuotaExceededError(err: unknown): boolean {
   );
 }
 
-/** 判斷是否為頻道尚無上傳影片導致的 404 playlistNotFound */
+/** 判斷是否為單支影片關閉評分功能導致的 403 videoRatingDisabled */
+export function isRatingDisabledError(err: unknown): boolean {
+  if (err instanceof YouTubeApiError) {
+    return err.status === 403 && err.body.includes('videoRatingDisabled');
+  }
+  const msg = (err as Error)?.message || '';
+  return msg.includes('403') && msg.includes('videoRatingDisabled');
+}
+
+/** 判斷是否為頻道尚無對應清單（如無一般影片或無上傳內容）導致的 404 playlistNotFound */
 export function isPlaylistNotFoundError(err: unknown): boolean {
   if (err instanceof YouTubeApiError) {
     return err.status === 404 && err.body.includes('playlistNotFound');
   }
   const msg = (err as Error)?.message || '';
   return msg.includes('404') && msg.includes('playlistNotFound');
+}
+
+/**
+ * 從頻道 ID (`UC...`) 或總上傳清單 ID (`UU...`) 推導出：
+ * - `UULF...`：一般長片 (`/videos`) 專屬系統清單
+ * - `UUSH...`：Shorts (`/shorts`) 專屬系統清單
+ * - `uploads`：原始總上傳清單 (`UU...`，涵蓋一般影片、Shorts 與直播留檔)
+ */
+export function deriveChannelPlaylists(
+  channelId: string | undefined,
+  uploadsPlaylist: string,
+): DerivedChannelPlaylists {
+  let suffix: string | null = null;
+  if (channelId && /^UC[A-Za-z0-9_-]{20,}$/.test(channelId)) {
+    suffix = channelId.slice(2);
+  } else if (/^UU[A-Za-z0-9_-]{20,}$/.test(uploadsPlaylist)) {
+    suffix = uploadsPlaylist.slice(2);
+  }
+  if (!suffix) {
+    return { videos: null, shorts: null, uploads: uploadsPlaylist };
+  }
+  return {
+    videos: `UULF${suffix}`,
+    shorts: `UUSH${suffix}`,
+    uploads: uploadsPlaylist,
+  };
 }
 
 export function hasYouTubeApiCredentials(): boolean {
@@ -95,6 +136,41 @@ async function apiFetch(token: string, method: 'GET' | 'POST', path: string, par
   return res.status === 204 ? null : res.json();
 }
 
+async function fetchPlaylistVideoIds(
+  token: string,
+  playlistId: string,
+  maxVideos: number,
+  onUnitUsed: () => void,
+): Promise<string[]> {
+  const videoIds: string[] = [];
+  let pageToken: string | undefined;
+  try {
+    while (videoIds.length < maxVideos) {
+      const remaining = maxVideos - videoIds.length;
+      const pageParams: Record<string, string> = {
+        part: 'contentDetails',
+        playlistId,
+        maxResults: String(Math.min(remaining, 50)),
+      };
+      if (pageToken) pageParams.pageToken = pageToken;
+
+      onUnitUsed();
+      const playlist = await apiFetch(token, 'GET', '/playlistItems', pageParams);
+      const pageIds: string[] = (playlist.items || []).map((i: any) => i.contentDetails.videoId);
+      videoIds.push(...pageIds);
+
+      pageToken = playlist.nextPageToken;
+      if (!pageToken || pageIds.length === 0) break;
+    }
+  } catch (err) {
+    if (isPlaylistNotFoundError(err)) {
+      return [];
+    }
+    throw err;
+  }
+  return videoIds.slice(0, maxVideos);
+}
+
 /** 從頻道 URL 解析出 channels.list 的查詢參數（支援 @handle 與 /channel/UC... 兩種格式） */
 export function channelParamsFromUrl(targetUrl: string): Record<string, string> | null {
   const path = decodeURIComponent(new URL(targetUrl).pathname);
@@ -115,7 +191,7 @@ export async function autoLikeYouTubeViaApi({
   }
 
   console.log(
-    `🤖 啟動 YouTube 自動按讚 (官方 API 模式)，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支影片，遇 403 配額耗盡將自動優雅熔斷)...`
+    `🤖 啟動 YouTube 自動按讚 (官方 API 模式)，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts，遇 403 配額耗盡將優雅熔斷)...`
   );
 
   let token: string;
@@ -131,6 +207,9 @@ export async function autoLikeYouTubeViaApi({
   let estimatedUnitsUsed = 0;
   let checkedChannels = 0;
   let quotaExhausted = false;
+  const countUnit = () => {
+    estimatedUnitsUsed += 1;
+  };
 
   for (let idx = 0; idx < urls.length; idx++) {
     const targetUrl = urls[idx];
@@ -142,7 +221,7 @@ export async function autoLikeYouTubeViaApi({
         continue;
       }
 
-      // 頻道 → 上傳清單 → 最新影片 (channels.list 消耗 1 點)
+      // 查詢頻道資訊 (channels.list 消耗 1 點)
       estimatedUnitsUsed += 1;
       const channels = await apiFetch(token, 'GET', '/channels', { part: 'contentDetails,snippet', ...params });
       const channel = channels.items?.[0];
@@ -150,33 +229,42 @@ export async function autoLikeYouTubeViaApi({
         console.log('⚠️ [YT-API] 找不到頻道。');
         continue;
       }
+
+      const channelTitle: string = channel.snippet.title;
       const uploadsPlaylist: string = channel.contentDetails.relatedPlaylists.uploads;
+      const playlists = deriveChannelPlaylists(channel.id, uploadsPlaylist);
 
-      // playlistItems.list 每次最多回傳 50 支，超過 50 支時透過 nextPageToken 分頁抓取（每頁消耗 1 點）
-      const videoIds: string[] = [];
-      let pageToken: string | undefined;
-      while (videoIds.length < maxVideos) {
-        const remaining = maxVideos - videoIds.length;
-        const pageParams: Record<string, string> = {
-          part: 'contentDetails',
-          playlistId: uploadsPlaylist,
-          maxResults: String(Math.min(remaining, 50)),
-        };
-        if (pageToken) pageParams.pageToken = pageToken;
-
-        estimatedUnitsUsed += 1;
-        const playlist = await apiFetch(token, 'GET', '/playlistItems', pageParams);
-        const pageIds: string[] = (playlist.items || []).map((i: any) => i.contentDetails.videoId);
-        videoIds.push(...pageIds);
-
-        pageToken = playlist.nextPageToken;
-        if (!pageToken || pageIds.length === 0) break;
+      let targetVideoIds: string[] = [];
+      if (playlists.videos && playlists.shorts) {
+        // 規則：優先針對一般影片 (videos / UULF) 按讚；若無一般影片，自動轉而對 Shorts (UUSH) 按讚
+        targetVideoIds = await fetchPlaylistVideoIds(token, playlists.videos, maxVideos, countUnit);
+        if (targetVideoIds.length > 0) {
+          console.log(`🎥 [YT-API] 頻道「${channelTitle}」最新 ${targetVideoIds.length} 支一般影片 (videos)，檢查按讚狀態...`);
+        } else {
+          console.log(`ℹ️ [YT-API] 頻道「${channelTitle}」無一般影片 (videos)，轉而檢查 Shorts 清單...`);
+          targetVideoIds = await fetchPlaylistVideoIds(token, playlists.shorts, maxVideos, countUnit);
+          if (targetVideoIds.length > 0) {
+            console.log(`🎬 [YT-API] 頻道「${channelTitle}」最新 ${targetVideoIds.length} 支 Shorts，檢查按讚狀態...`);
+          } else {
+            // 若連 Shorts 也沒有（例如僅有直播留檔 streams），最後退回總上傳清單 UU 檢查
+            targetVideoIds = await fetchPlaylistVideoIds(token, playlists.uploads, maxVideos, countUnit);
+            if (targetVideoIds.length > 0) {
+              console.log(`🎥 [YT-API] 頻道「${channelTitle}」最新 ${targetVideoIds.length} 支直播／其他上傳內容，檢查按讚狀態...`);
+            }
+          }
+        }
+      } else {
+        targetVideoIds = await fetchPlaylistVideoIds(token, playlists.uploads, maxVideos, countUnit);
+        if (targetVideoIds.length > 0) {
+          console.log(`🎥 [YT-API] 頻道「${channelTitle}」最新 ${targetVideoIds.length} 支影片，檢查按讚狀態...`);
+        }
       }
-      const targetVideoIds = videoIds.slice(0, maxVideos);
-      checkedChannels++;
-      console.log(`🎥 [YT-API] 頻道「${channel.snippet.title}」最新 ${targetVideoIds.length} 支影片，檢查按讚狀態...`);
 
-      if (targetVideoIds.length === 0) continue;
+      checkedChannels++;
+      if (targetVideoIds.length === 0) {
+        console.log('ℹ️ [YT-API] 此頻道目前尚無公開影片或 Shorts，跳到下一個目標。');
+        continue;
+      }
 
       // 查詢哪些還沒按過讚（videos.getRating 每次上限 50 支 ID，分批查詢、每批消耗 1 點）
       const notLiked: string[] = [];
@@ -191,21 +279,30 @@ export async function autoLikeYouTubeViaApi({
       }
 
       if (notLiked.length === 0) {
-        console.log('ℹ️ [YT-API] 這些影片全都按過讚了，跳到下一個目標。');
+        console.log('ℹ️ [YT-API] 這些內容全都按過讚了，跳到下一個目標。');
         continue;
       }
 
       let likeCount = 0;
       for (const videoId of notLiked) {
-        // videos.rate 每次消耗 50 點
-        await apiFetch(token, 'POST', '/videos/rate', { id: videoId, rating: 'like' });
-        estimatedUnitsUsed += 50;
-        likeCount++;
-        totalLikes++;
-        console.log(
-          `🎉 [YT-API] https://youtu.be/${videoId} 按讚成功！(${likeCount}/${notLiked.length}，本次總累計: ${totalLikes} 讚)`
-        );
-        await new Promise(r => setTimeout(r, 300));
+        try {
+          // videos.rate 每次消耗 50 點
+          await apiFetch(token, 'POST', '/videos/rate', { id: videoId, rating: 'like' });
+          estimatedUnitsUsed += 50;
+          likeCount++;
+          totalLikes++;
+          console.log(
+            `🎉 [YT-API] https://youtu.be/${videoId} 按讚成功！(${likeCount}/${notLiked.length}，本次總累計: ${totalLikes} 讚)`
+          );
+          await new Promise(r => setTimeout(r, 300));
+        } catch (rateErr) {
+          if (isRatingDisabledError(rateErr)) {
+            estimatedUnitsUsed += 50;
+            console.log(`ℹ️ [YT-API] https://youtu.be/${videoId} 已關閉評分功能 (videoRatingDisabled)，略過此片。`);
+            continue;
+          }
+          throw rateErr;
+        }
       }
 
       console.log(`📊 [YT-API] 目標 [${targetUrl}] 結束，共實際按了 ${likeCount} 個讚`);
@@ -219,11 +316,6 @@ export async function autoLikeYouTubeViaApi({
         );
         quotaExhausted = true;
         break;
-      }
-      if (isPlaylistNotFoundError(e)) {
-        checkedChannels++;
-        console.log('ℹ️ [YT-API] 此頻道目前尚無公開上傳影片，跳到下一個目標。');
-        continue;
       }
       console.error(`❌ [YT-API] 處理 ${targetUrl} 時發生錯誤: ${(e as Error).message}`);
       process.exitCode = 1;
