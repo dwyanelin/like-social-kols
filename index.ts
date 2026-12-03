@@ -82,7 +82,7 @@ export async function main(): Promise<void> {
   }
 
   if (canRun('threads', threadsUrls.length > 0)) {
-    await autoLikeThreads({ urls: threadsUrls, maxScrolls: 30, maxClicks: 200, maxSessionClicks: 200 });
+    await autoLikeThreads({ urls: threadsUrls, maxScrolls: 30, maxClicks: 250, maxSessionClicks: 250 });
   }
 
   if (ytUrls.length > 0) {

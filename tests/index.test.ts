@@ -157,8 +157,8 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeThreadsMock).toHaveBeenCalledWith({
       urls: ['https://threads.com/@kol3'],
       maxScrolls: 30,
-      maxClicks: 200,
-      maxSessionClicks: 200,
+      maxClicks: 250,
+      maxSessionClicks: 250,
     });
     expect(process.exitCode).toBeUndefined();
   });
