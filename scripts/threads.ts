@@ -44,7 +44,7 @@ const THREADS_LOGIN_WALL_SELECTOR = 'a[href*="/login"], input[autocomplete="user
 export async function autoLikeThreads({
   urls,
   maxScrolls = 30,
-  maxClicks = 200,
+  maxClicks = 250,
   maxSessionClicks,
 }: ThreadsOptions): Promise<void> {
   if (!urls || urls.length === 0) {
@@ -53,7 +53,7 @@ export async function autoLikeThreads({
   }
 
   const sessionCap =
-    maxSessionClicks ?? (parseInt(process.env.THREADS_MAX_LIKES_PER_RUN || '', 10) || 200);
+    maxSessionClicks ?? (parseInt(process.env.THREADS_MAX_LIKES_PER_RUN || '', 10) || 250);
 
   console.log(
     `🤖 啟動 Threads 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
