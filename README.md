@@ -42,7 +42,7 @@ cp .env.example .env
 |---|---|
 | `FB_TARGET_URLS` | Facebook 目標，每帳號最多捲動 30 次、按 180 個讚（單次安全上限 180 讚） |
 | `YT_TARGET_URLS` | YouTube 目標，每頻道最多處理 100 支影片 |
-| `IG_TARGET_URLS` | Instagram 目標，每帳號最多捲動 30 次、按 80 個讚（單次安全上限 80 讚） |
+| `IG_TARGET_URLS` | Instagram 目標，每帳號最多捲動 30 次、按 100 個讚（單次安全上限 100 讚） |
 | `THREADS_TARGET_URLS` | Threads 目標，每帳號最多捲動 30 次、按 250 個讚（單次安全上限 250 讚） |
 | `HEADLESS` | `true` = 背景執行（看不到瀏覽器），`false` = 可見模式 |
 | `DELAY_MS` | 每次按讚間隔（毫秒），避免被平台封鎖 |
