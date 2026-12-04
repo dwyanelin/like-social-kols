@@ -481,27 +481,61 @@ export function evaluateInstagramLikeOutcome(params: {
   };
 }
 
-/**
- * 動態等待條件成立（例如收到後端按讚 API 回應）：
- * - 一旦成立即提早結束等待，並可選留極短 settleMs（預設 250ms）讓前端 React 畫面渲染穩定
- * - 若超過 timeoutMs（預設 3000ms）仍未成立則自然結束，交由呼叫端做後續畫面狀態判定
- */
-export async function waitUntilCondition(
-  predicate: () => boolean,
-  options: { timeoutMs?: number; pollIntervalMs?: number; settleMs?: number } = {}
-): Promise<boolean> {
-  const { timeoutMs = 3000, pollIntervalMs = 100, settleMs = 250 } = options;
-  const deadline = Date.now() + timeoutMs;
+export interface OneShotWaiter<T> {
+  /** 純事件驅動等待 notify(value) 觸發，或逾時 timeoutMs 後回傳 null（0 輪詢、自動 clearTimeout） */
+  wait: (timeoutMs: number) => Promise<T | null>;
+  /** 收到事件時立刻喚醒等待中的 Promise（若在 wait() 前就先抵達也會暫存不漏接） */
+  notify: (value: T) => void;
+  /** 取消等待並清除逾時計時器 */
+  cancel: () => void;
+}
 
-  while (Date.now() < deadline) {
-    if (predicate()) {
-      if (settleMs > 0) {
-        await sleep(settleMs);
-      }
-      return true;
+export function createOneShotWaiter<T>(): OneShotWaiter<T> {
+  let settled = false;
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  let resolveWait: ((value: T | null) => void) | null = null;
+  let hasEarlyValue = false;
+  let earlyValue: T | undefined;
+
+  const finish = (value: T | null) => {
+    if (settled) return;
+    settled = true;
+    if (timer) {
+      clearTimeout(timer);
+      timer = null;
     }
-    await sleep(pollIntervalMs);
-  }
+    if (resolveWait) {
+      const fn = resolveWait;
+      resolveWait = null;
+      fn(value);
+    }
+  };
 
-  return predicate();
+  return {
+    notify(value: T) {
+      if (settled) return;
+      if (resolveWait) {
+        finish(value);
+      } else {
+        hasEarlyValue = true;
+        earlyValue = value;
+      }
+    },
+    wait(timeoutMs: number): Promise<T | null> {
+      if (hasEarlyValue) {
+        settled = true;
+        return Promise.resolve(earlyValue as T);
+      }
+      if (settled) {
+        return Promise.resolve(null);
+      }
+      return new Promise(resolve => {
+        resolveWait = resolve;
+        timer = setTimeout(() => finish(null), timeoutMs);
+      });
+    },
+    cancel() {
+      finish(null);
+    },
+  };
 }
