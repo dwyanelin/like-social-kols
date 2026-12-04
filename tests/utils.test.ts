@@ -36,7 +36,7 @@ import {
   classifyPageAuthState,
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
-  waitUntilCondition,
+  createOneShotWaiter,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -720,37 +720,35 @@ describe('scripts/utils', () => {
     });
   });
 
-  describe('waitUntilCondition', () => {
-    it('resolves true early once predicate becomes true and waits settleMs', async () => {
-      let ready = false;
-      setTimeout(() => {
-        ready = true;
-      }, 15);
-
-      const result = await waitUntilCondition(() => ready, {
-        timeoutMs: 500,
-        pollIntervalMs: 5,
-        settleMs: 10,
-      });
-      expect(result).toBe(true);
+  describe('createOneShotWaiter', () => {
+    it('resolves immediately upon notify without polling and ignores subsequent calls', async () => {
+      const waiter = createOneShotWaiter<string>();
+      const pending = waiter.wait(500);
+      waiter.notify('ok');
+      waiter.notify('second-ignored');
+      await expect(pending).resolves.toBe('ok');
     });
 
-    it('returns true immediately when settleMs is 0 and predicate is already true', async () => {
-      const result = await waitUntilCondition(() => true, {
-        timeoutMs: 200,
-        pollIntervalMs: 5,
-        settleMs: 0,
-      });
-      expect(result).toBe(true);
+    it('buffers early notify that arrives before wait() is called', async () => {
+      const waiter = createOneShotWaiter<string>();
+      waiter.notify('early-response');
+      await expect(waiter.wait(500)).resolves.toBe('early-response');
     });
 
-    it('returns false when timeout expires without predicate becoming true', async () => {
-      const result = await waitUntilCondition(() => false, {
-        timeoutMs: 25,
-        pollIntervalMs: 10,
-        settleMs: 0,
-      });
-      expect(result).toBe(false);
+    it('resolves null on timeout when no notify arrives', async () => {
+      const waiter = createOneShotWaiter<string>();
+      await expect(waiter.wait(20)).resolves.toBeNull();
+    });
+
+    it('resolves null immediately when cancelled before or during wait', async () => {
+      const waiter1 = createOneShotWaiter<string>();
+      const pending = waiter1.wait(500);
+      waiter1.cancel();
+      await expect(pending).resolves.toBeNull();
+
+      const waiter2 = createOneShotWaiter<string>();
+      waiter2.cancel();
+      await expect(waiter2.wait(500)).resolves.toBeNull();
     });
   });
 });
