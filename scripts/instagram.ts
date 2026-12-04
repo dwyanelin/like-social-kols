@@ -15,7 +15,9 @@ import {
   classifyPageAuthState,
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
-  waitUntilCondition,
+  createOneShotWaiter,
+  type InstagramLikeApiInspection,
+  type OneShotWaiter,
 } from './utils';
 import 'dotenv/config';
 
@@ -76,12 +78,11 @@ export async function autoLikeInstagram({
   const session = await createSession();
   const { context, page } = session;
 
-  // 監聽 Instagram 後端 GraphQL / REST 按讚回應，同時捕捉按讚成功（避免前端舊資料覆蓋造成假彈回誤判）與真正風控阻擋
-  let lastLikeApiError: string | null = null;
-  let lastLikeApiSuccess = false;
+  // 純事件驅動監聽 Instagram 後端 GraphQL / REST 按讚回應：一收到成功或失敗即 0ms 喚醒，不再輪詢
+  let activeLikeWaiter: OneShotWaiter<InstagramLikeApiInspection> | null = null;
   page.on('response', async res => {
     try {
-      if (res.request().method() !== 'POST') return;
+      if (!activeLikeWaiter || res.request().method() !== 'POST') return;
       const url = res.url();
       if (
         !url.includes('/api/graphql') &&
@@ -93,10 +94,8 @@ export async function autoLikeInstagram({
       const status = res.status();
       const bodyText = status === 429 || status === 400 || status === 403 ? '' : await res.text();
       const inspection = inspectInstagramLikeApiResponse({ url, status, bodyText });
-      if (inspection.kind === 'error') {
-        lastLikeApiError = inspection.reason || `HTTP ${status}`;
-      } else if (inspection.kind === 'success') {
-        lastLikeApiSuccess = true;
+      if (inspection.kind !== 'unrelated') {
+        activeLikeWaiter?.notify(inspection);
       }
     } catch {
       // 忽略讀取回應失敗
@@ -317,68 +316,84 @@ export async function autoLikeInstagram({
 
             if (state === 'unliked') {
               validPostLikeCount++;
-              lastLikeApiError = null;
-              lastLikeApiSuccess = false;
               // 點開貼文彈窗後等待 1.5~2.5 秒讓前端貼文詳情載入穩定，避免馬上按讚被背景舊資料覆蓋彈回
               await page.waitForTimeout(jitter(2000, 0.25));
-              await page.click('[data-ig-like-target="true"]', { timeout: 5000 });
 
-              // 動態等待後端按讚 API 回應（收到即提早結束並留 250ms 畫面渲染緩衝，最長等待 3 秒避免慢回應誤判）
-              await waitUntilCondition(() => lastLikeApiSuccess || lastLikeApiError !== null, {
-                timeoutMs: 3000,
-                pollIntervalMs: 100,
-                settleMs: 250,
-              });
+              // 先掛好一次性事件監聽再點擊，避免極快回應在 click() 返回前漏接
+              const likeWaiter = createOneShotWaiter<InstagramLikeApiInspection>();
+              activeLikeWaiter = likeWaiter;
+              let apiResult: InstagramLikeApiInspection | null = null;
+              try {
+                await page.click('[data-ig-like-target="true"]', { timeout: 5000 });
+                apiResult = await likeWaiter.wait(3000);
+              } finally {
+                activeLikeWaiter = null;
+                likeWaiter.cancel();
+              }
 
-              const verifyResult = await page.evaluate(minSize => {
-                const bodyText = document.body ? document.body.innerText : '';
-                const hasErrorToast =
-                  /發生錯誤，請再試一次|請稍後再試|我們限制了某些活動|Try Again Later|We restrict certain activity|Action Blocked/i.test(
-                    bodyText
-                  );
+              let confirmed = false;
+              let failureReason: string | undefined;
 
-                const dialog = document.querySelector('div[role="dialog"]');
-                const root = dialog || (/\/(p|reel)\//.test(location.pathname) ? document : null);
-                let afterLabel = 'notfound';
-                if (root) {
-                  const svgs = root.querySelectorAll('svg[aria-label]');
-                  for (const svg of svgs) {
-                    const label = svg.getAttribute('aria-label') || '';
-                    const r = svg.getBoundingClientRect();
-                    if (
-                      r.width >= minSize &&
-                      r.height >= minSize &&
-                      ['讚', '收回讚', 'Like', 'Unlike'].includes(label)
-                    ) {
-                      afterLabel = label;
-                      break;
+              if (apiResult?.kind === 'success') {
+                // 後端 API 明確回傳按讚成功 -> 0 多餘等待、免讀 DOM 直接放行
+                confirmed = true;
+              } else if (apiResult?.kind === 'error') {
+                // 後端 API 明確拒絕 -> 直接記錄失敗並依連續次數觸發風控保護
+                confirmed = false;
+                failureReason = apiResult.reason;
+              } else {
+                // 超過 3 秒仍未收到可辨識的按讚 API 回應 -> 退回檢查 DOM 愛心狀態與錯誤提示作保底
+                const verifyResult = await page.evaluate(minSize => {
+                  const bodyText = document.body ? document.body.innerText : '';
+                  const hasErrorToast =
+                    /發生錯誤，請再試一次|請稍後再試|我們限制了某些活動|Try Again Later|We restrict certain activity|Action Blocked/i.test(
+                      bodyText
+                    );
+
+                  const dialog = document.querySelector('div[role="dialog"]');
+                  const root = dialog || (/\/(p|reel)\//.test(location.pathname) ? document : null);
+                  let afterLabel = 'notfound';
+                  if (root) {
+                    const svgs = root.querySelectorAll('svg[aria-label]');
+                    for (const svg of svgs) {
+                      const label = svg.getAttribute('aria-label') || '';
+                      const r = svg.getBoundingClientRect();
+                      if (
+                        r.width >= minSize &&
+                        r.height >= minSize &&
+                        ['讚', '收回讚', 'Like', 'Unlike'].includes(label)
+                      ) {
+                        afterLabel = label;
+                        break;
+                      }
                     }
                   }
-                }
-                return { afterLabel, hasErrorToast };
-              }, MAIN_LIKE_MIN_SIZE);
+                  return { afterLabel, hasErrorToast };
+                }, MAIN_LIKE_MIN_SIZE);
 
-              const outcome = evaluateInstagramLikeOutcome({
-                afterLabel: verifyResult.afterLabel,
-                hasErrorToast: verifyResult.hasErrorToast,
-                apiError: lastLikeApiError,
-                apiSucceeded: lastLikeApiSuccess,
-              });
+                const outcome = evaluateInstagramLikeOutcome({
+                  afterLabel: verifyResult.afterLabel,
+                  hasErrorToast: verifyResult.hasErrorToast,
+                  apiError: null,
+                  apiSucceeded: false,
+                });
+                confirmed = outcome.confirmed;
+                failureReason = outcome.failureReason;
+              }
 
-              if (outcome.confirmed) {
+              if (confirmed) {
                 consecutiveBlockedClicks = 0;
                 clickCount++;
                 totalSessionClicks++;
                 likesThisScroll++;
                 alreadyLikedUnpinnedInScroll = 0;
-                const apiNote = outcome.viaApiFallback ? ' [後端 API 已確認，忽略前端短暫彈回]' : '';
                 console.log(
-                  `[${formatLogTimestamp()}] 👍 [IG] 成功點擊並確認第 ${clickCount} 個新貼文的讚${apiNote} (本次總累計: ${totalSessionClicks}/${sessionCap})`
+                  `[${formatLogTimestamp()}] 👍 [IG] 成功點擊並確認第 ${clickCount} 個新貼文的讚 (本次總累計: ${totalSessionClicks}/${sessionCap})`
                 );
                 await page.waitForTimeout(humanDelayMs());
               } else {
                 consecutiveBlockedClicks++;
-                const reason = outcome.failureReason || `愛心狀態被彈回 (${verifyResult.afterLabel})`;
+                const reason = failureReason || '按讚狀態未確認';
                 console.warn(
                   `[${formatLogTimestamp()}] ⚠️ [IG] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2] (${href})`
                 );
