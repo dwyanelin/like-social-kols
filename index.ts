@@ -78,7 +78,7 @@ export async function main(): Promise<void> {
   }
 
   if (canRun('instagram', igUrls.length > 0)) {
-    await autoLikeInstagram({ urls: igUrls, maxScrolls: 30, maxClicks: 80, maxSessionClicks: 80 });
+    await autoLikeInstagram({ urls: igUrls, maxScrolls: 30, maxClicks: 100, maxSessionClicks: 100 });
   }
 
   if (canRun('threads', threadsUrls.length > 0)) {
