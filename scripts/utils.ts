@@ -384,3 +384,99 @@ export function classifyPageAuthState(signals: PageAuthSignals): PageAuthVerdict
   }
   return 'inconclusive';
 }
+
+export interface InstagramLikeApiInspection {
+  kind: 'success' | 'error' | 'unrelated';
+  reason?: string;
+}
+
+/**
+ * 解析 Instagram POST GraphQL / REST 按讚 API 回應：
+ * - 捕捉真正的風控與頻率限制（HTTP 429/400/403、xig_media_like: null、5004002、feedback_required、spam）
+ * - 識別後端明確按讚成功（HTTP 2xx 且 xig_media_like / xdt_mark_media_like 回傳物件或 /likes/ 回傳 status: "ok"）
+ */
+export function inspectInstagramLikeApiResponse(params: {
+  url: string;
+  status: number;
+  bodyText: string;
+}): InstagramLikeApiInspection {
+  const { url, status, bodyText } = params;
+  const isLikeEndpoint =
+    url.includes('/api/graphql') || url.includes('/graphql/query') || url.includes('/likes/');
+  if (!isLikeEndpoint) {
+    return { kind: 'unrelated' };
+  }
+
+  if (status === 429 || status === 400 || status === 403) {
+    return { kind: 'error', reason: `HTTP ${status}` };
+  }
+
+  if (
+    bodyText.includes('"xig_media_like":null') ||
+    bodyText.includes('"feedback_required"') ||
+    bodyText.includes('"spam":true') ||
+    bodyText.includes('5004002')
+  ) {
+    return {
+      kind: 'error',
+      reason: bodyText.includes('5004002')
+        ? 'GraphQL 5004002 (xig_media_like: null 頻率限制)'
+        : 'API 拒絕按讚 (feedback_required / spam)',
+    };
+  }
+
+  if (status >= 200 && status < 300) {
+    const isGraphqlLikeSuccess =
+      /"xig_media_like"\s*:\s*\{/.test(bodyText) ||
+      /"xdt_mark_media_like"\s*:\s*\{/.test(bodyText);
+    const isRestLikeSuccess =
+      url.includes('/likes/') && /"status"\s*:\s*"ok"/.test(bodyText);
+    if (isGraphqlLikeSuccess || isRestLikeSuccess) {
+      return { kind: 'success' };
+    }
+  }
+
+  return { kind: 'unrelated' };
+}
+
+export interface InstagramLikeOutcome {
+  confirmed: boolean;
+  viaApiFallback: boolean;
+  failureReason?: string;
+}
+
+/**
+ * 綜合 UI 愛心狀態、畫面錯誤提示與後端 API 回應，判定 Instagram 按讚是否生效。
+ * 若後端 API 已明確回傳按讚成功且無任何錯誤／提示，即使前端因舊貼文詳情覆蓋導致愛心短暫彈回白心，
+ * 仍視為成功而非 Rate Limit，杜絕假風控誤停機。
+ */
+export function evaluateInstagramLikeOutcome(params: {
+  afterLabel: string;
+  hasErrorToast: boolean;
+  apiError: string | null;
+  apiSucceeded: boolean;
+}): InstagramLikeOutcome {
+  const { afterLabel, hasErrorToast, apiError, apiSucceeded } = params;
+
+  if (apiError) {
+    return { confirmed: false, viaApiFallback: false, failureReason: apiError };
+  }
+  if (hasErrorToast) {
+    return {
+      confirmed: false,
+      viaApiFallback: false,
+      failureReason: '畫面出現「發生錯誤，請再試一次 / 限制活動」提示',
+    };
+  }
+  if (afterLabel === '收回讚' || afterLabel === 'Unlike') {
+    return { confirmed: true, viaApiFallback: false };
+  }
+  if (apiSucceeded) {
+    return { confirmed: true, viaApiFallback: true };
+  }
+  return {
+    confirmed: false,
+    viaApiFallback: false,
+    failureReason: `愛心狀態被彈回 (${afterLabel})`,
+  };
+}
