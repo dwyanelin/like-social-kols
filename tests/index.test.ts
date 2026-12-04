@@ -118,8 +118,8 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeInstagramMock).toHaveBeenCalledWith({
       urls: ['https://ig.com/kol2'],
       maxScrolls: 30,
-      maxClicks: 80,
-      maxSessionClicks: 80,
+      maxClicks: 100,
+      maxSessionClicks: 100,
     });
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();

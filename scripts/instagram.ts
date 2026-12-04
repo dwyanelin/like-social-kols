@@ -55,7 +55,7 @@ const MAIN_LIKE_MIN_SIZE = 20;
 export async function autoLikeInstagram({
   urls,
   maxScrolls = 30,
-  maxClicks = 80,
+  maxClicks = 100,
   maxSessionClicks,
   maxPosts,
 }: InstagramOptions): Promise<void> {
@@ -66,7 +66,7 @@ export async function autoLikeInstagram({
 
   const effectiveMaxClicks = maxPosts ?? maxClicks;
   const sessionCap =
-    maxSessionClicks ?? (parseInt(process.env.IG_MAX_LIKES_PER_RUN || '', 10) || 80);
+    maxSessionClicks ?? (parseInt(process.env.IG_MAX_LIKES_PER_RUN || '', 10) || 100);
 
   console.log(
     `🤖 啟動 Instagram 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${effectiveMaxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
