@@ -34,6 +34,8 @@ import {
   gotoWithRetry,
   waitForPageSignals,
   classifyPageAuthState,
+  inspectInstagramLikeApiResponse,
+  evaluateInstagramLikeOutcome,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -593,6 +595,127 @@ describe('scripts/utils', () => {
           hasLoginWall: false,
         })
       ).toBe('inconclusive');
+    });
+  });
+
+  describe('inspectInstagramLikeApiResponse & evaluateInstagramLikeOutcome', () => {
+    it('detects GraphQL and REST like successes', () => {
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/graphql/query',
+          status: 200,
+          bodyText: '{"data":{"xig_media_like":{"id":"123"}}}',
+        })
+      ).toEqual({ kind: 'success' });
+
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/api/v1/web/likes/123/like/',
+          status: 200,
+          bodyText: '{"status":"ok"}',
+        })
+      ).toEqual({ kind: 'success' });
+    });
+
+    it('detects HTTP and GraphQL rate-limit / spam errors', () => {
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/api/graphql',
+          status: 429,
+          bodyText: '',
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 429' });
+
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/api/graphql',
+          status: 200,
+          bodyText: '{"data":{"xig_media_like":null},"errors":[{"code":5004002}]}',
+        })
+      ).toEqual({ kind: 'error', reason: 'GraphQL 5004002 (xig_media_like: null 頻率限制)' });
+
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/api/graphql',
+          status: 200,
+          bodyText: '{"feedback_required":true}',
+        })
+      ).toEqual({ kind: 'error', reason: 'API 拒絕按讚 (feedback_required / spam)' });
+    });
+
+    it('ignores unrelated endpoints or unrelated GraphQL queries', () => {
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/logging_client_events',
+          status: 200,
+          bodyText: '{"status":"ok"}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+
+      expect(
+        inspectInstagramLikeApiResponse({
+          url: 'https://www.instagram.com/api/graphql',
+          status: 200,
+          bodyText: '{"data":{"user":{"username":"abc"}}}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+    });
+
+    it('confirms like via backend API fallback when UI transiently bounces without errors', () => {
+      expect(
+        evaluateInstagramLikeOutcome({
+          afterLabel: '讚',
+          hasErrorToast: false,
+          apiError: null,
+          apiSucceeded: true,
+        })
+      ).toEqual({ confirmed: true, viaApiFallback: true });
+    });
+
+    it('confirms normal UI like and still rejects true API errors, error toasts, or unconfirmed bounces', () => {
+      expect(
+        evaluateInstagramLikeOutcome({
+          afterLabel: '收回讚',
+          hasErrorToast: false,
+          apiError: null,
+          apiSucceeded: false,
+        })
+      ).toEqual({ confirmed: true, viaApiFallback: false });
+
+      expect(
+        evaluateInstagramLikeOutcome({
+          afterLabel: '收回讚',
+          hasErrorToast: false,
+          apiError: 'HTTP 429',
+          apiSucceeded: true,
+        })
+      ).toEqual({ confirmed: false, viaApiFallback: false, failureReason: 'HTTP 429' });
+
+      expect(
+        evaluateInstagramLikeOutcome({
+          afterLabel: '讚',
+          hasErrorToast: true,
+          apiError: null,
+          apiSucceeded: true,
+        })
+      ).toEqual({
+        confirmed: false,
+        viaApiFallback: false,
+        failureReason: '畫面出現「發生錯誤，請再試一次 / 限制活動」提示',
+      });
+
+      expect(
+        evaluateInstagramLikeOutcome({
+          afterLabel: '讚',
+          hasErrorToast: false,
+          apiError: null,
+          apiSucceeded: false,
+        })
+      ).toEqual({
+        confirmed: false,
+        viaApiFallback: false,
+        failureReason: '愛心狀態被彈回 (讚)',
+      });
     });
   });
 });
