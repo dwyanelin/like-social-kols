@@ -13,6 +13,8 @@ import {
   gotoWithRetry,
   waitForPageSignals,
   classifyPageAuthState,
+  inspectInstagramLikeApiResponse,
+  evaluateInstagramLikeOutcome,
 } from './utils';
 import 'dotenv/config';
 
@@ -73,31 +75,27 @@ export async function autoLikeInstagram({
   const session = await createSession();
   const { context, page } = session;
 
-  // 監聽 Instagram 後端 GraphQL / REST 按讚回應，精準捕捉風控阻擋 (如 xig_media_like: null, code 5004002, feedback_required)
+  // 監聽 Instagram 後端 GraphQL / REST 按讚回應，同時捕捉按讚成功（避免前端舊資料覆蓋造成假彈回誤判）與真正風控阻擋
   let lastLikeApiError: string | null = null;
+  let lastLikeApiSuccess = false;
   page.on('response', async res => {
     try {
+      if (res.request().method() !== 'POST') return;
       const url = res.url();
       if (
-        res.request().method() === 'POST' &&
-        (url.includes('/api/graphql') || url.includes('/graphql/query') || url.includes('/likes/'))
+        !url.includes('/api/graphql') &&
+        !url.includes('/graphql/query') &&
+        !url.includes('/likes/')
       ) {
-        const status = res.status();
-        if (status === 429 || status === 400 || status === 403) {
-          lastLikeApiError = `HTTP ${status}`;
-          return;
-        }
-        const text = await res.text();
-        if (
-          text.includes('"xig_media_like":null') ||
-          text.includes('"feedback_required"') ||
-          text.includes('"spam":true') ||
-          text.includes('5004002')
-        ) {
-          lastLikeApiError = text.includes('5004002')
-            ? 'GraphQL 5004002 (xig_media_like: null 頻率限制)'
-            : 'API 拒絕按讚 (feedback_required / spam)';
-        }
+        return;
+      }
+      const status = res.status();
+      const bodyText = status === 429 || status === 400 || status === 403 ? '' : await res.text();
+      const inspection = inspectInstagramLikeApiResponse({ url, status, bodyText });
+      if (inspection.kind === 'error') {
+        lastLikeApiError = inspection.reason || `HTTP ${status}`;
+      } else if (inspection.kind === 'success') {
+        lastLikeApiSuccess = true;
       }
     } catch {
       // 忽略讀取回應失敗
@@ -319,10 +317,12 @@ export async function autoLikeInstagram({
             if (state === 'unliked') {
               validPostLikeCount++;
               lastLikeApiError = null;
-              await page.waitForTimeout(jitter(500));
+              lastLikeApiSuccess = false;
+              // 點開貼文彈窗後等待 1.5~2.5 秒讓前端貼文詳情載入穩定，避免馬上按讚被背景舊資料覆蓋彈回
+              await page.waitForTimeout(jitter(2000, 0.25));
               await page.click('[data-ig-like-target="true"]', { timeout: 5000 });
 
-              // 關鍵驗證：等待 1.8 秒，檢查後端是否真正接受按讚（而非 Optimistic UI 亮起後又被彈回「讚」或跳出錯誤訊息）
+              // 關鍵驗證：等待 1.8 秒，綜合後端 API 回應與畫面狀態確認按讚是否真正生效
               await page.waitForTimeout(1800);
 
               const verifyResult = await page.evaluate(minSize => {
@@ -353,28 +353,27 @@ export async function autoLikeInstagram({
                 return { afterLabel, hasErrorToast };
               }, MAIN_LIKE_MIN_SIZE);
 
-              const isLikedConfirmed =
-                (verifyResult.afterLabel === '收回讚' || verifyResult.afterLabel === 'Unlike') &&
-                !verifyResult.hasErrorToast &&
-                !lastLikeApiError;
+              const outcome = evaluateInstagramLikeOutcome({
+                afterLabel: verifyResult.afterLabel,
+                hasErrorToast: verifyResult.hasErrorToast,
+                apiError: lastLikeApiError,
+                apiSucceeded: lastLikeApiSuccess,
+              });
 
-              if (isLikedConfirmed) {
+              if (outcome.confirmed) {
                 consecutiveBlockedClicks = 0;
                 clickCount++;
                 totalSessionClicks++;
                 likesThisScroll++;
                 alreadyLikedUnpinnedInScroll = 0;
+                const apiNote = outcome.viaApiFallback ? ' [後端 API 已確認，忽略前端短暫彈回]' : '';
                 console.log(
-                  `[${formatLogTimestamp()}] 👍 [IG] 成功點擊並確認第 ${clickCount} 個新貼文的讚 (本次總累計: ${totalSessionClicks}/${sessionCap})`
+                  `[${formatLogTimestamp()}] 👍 [IG] 成功點擊並確認第 ${clickCount} 個新貼文的讚${apiNote} (本次總累計: ${totalSessionClicks}/${sessionCap})`
                 );
                 await page.waitForTimeout(humanDelayMs());
               } else {
                 consecutiveBlockedClicks++;
-                const reason =
-                  lastLikeApiError ||
-                  (verifyResult.hasErrorToast
-                    ? '畫面出現「發生錯誤，請再試一次 / 限制活動」提示'
-                    : `愛心狀態被彈回 (${verifyResult.afterLabel})`);
+                const reason = outcome.failureReason || `愛心狀態被彈回 (${verifyResult.afterLabel})`;
                 console.warn(
                   `[${formatLogTimestamp()}] ⚠️ [IG] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2]`
                 );
