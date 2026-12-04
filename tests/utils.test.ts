@@ -36,6 +36,7 @@ import {
   classifyPageAuthState,
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
+  waitUntilCondition,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -716,6 +717,40 @@ describe('scripts/utils', () => {
         viaApiFallback: false,
         failureReason: '愛心狀態被彈回 (讚)',
       });
+    });
+  });
+
+  describe('waitUntilCondition', () => {
+    it('resolves true early once predicate becomes true and waits settleMs', async () => {
+      let ready = false;
+      setTimeout(() => {
+        ready = true;
+      }, 15);
+
+      const result = await waitUntilCondition(() => ready, {
+        timeoutMs: 500,
+        pollIntervalMs: 5,
+        settleMs: 10,
+      });
+      expect(result).toBe(true);
+    });
+
+    it('returns true immediately when settleMs is 0 and predicate is already true', async () => {
+      const result = await waitUntilCondition(() => true, {
+        timeoutMs: 200,
+        pollIntervalMs: 5,
+        settleMs: 0,
+      });
+      expect(result).toBe(true);
+    });
+
+    it('returns false when timeout expires without predicate becoming true', async () => {
+      const result = await waitUntilCondition(() => false, {
+        timeoutMs: 25,
+        pollIntervalMs: 10,
+        settleMs: 0,
+      });
+      expect(result).toBe(false);
     });
   });
 });

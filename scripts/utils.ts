@@ -480,3 +480,28 @@ export function evaluateInstagramLikeOutcome(params: {
     failureReason: `愛心狀態被彈回 (${afterLabel})`,
   };
 }
+
+/**
+ * 動態等待條件成立（例如收到後端按讚 API 回應）：
+ * - 一旦成立即提早結束等待，並可選留極短 settleMs（預設 250ms）讓前端 React 畫面渲染穩定
+ * - 若超過 timeoutMs（預設 3000ms）仍未成立則自然結束，交由呼叫端做後續畫面狀態判定
+ */
+export async function waitUntilCondition(
+  predicate: () => boolean,
+  options: { timeoutMs?: number; pollIntervalMs?: number; settleMs?: number } = {}
+): Promise<boolean> {
+  const { timeoutMs = 3000, pollIntervalMs = 100, settleMs = 250 } = options;
+  const deadline = Date.now() + timeoutMs;
+
+  while (Date.now() < deadline) {
+    if (predicate()) {
+      if (settleMs > 0) {
+        await sleep(settleMs);
+      }
+      return true;
+    }
+    await sleep(pollIntervalMs);
+  }
+
+  return predicate();
+}
