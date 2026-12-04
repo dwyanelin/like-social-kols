@@ -15,6 +15,7 @@ import {
   classifyPageAuthState,
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
+  waitUntilCondition,
 } from './utils';
 import 'dotenv/config';
 
@@ -322,8 +323,12 @@ export async function autoLikeInstagram({
               await page.waitForTimeout(jitter(2000, 0.25));
               await page.click('[data-ig-like-target="true"]', { timeout: 5000 });
 
-              // 關鍵驗證：等待 1.8 秒，綜合後端 API 回應與畫面狀態確認按讚是否真正生效
-              await page.waitForTimeout(1800);
+              // 動態等待後端按讚 API 回應（收到即提早結束並留 250ms 畫面渲染緩衝，最長等待 3 秒避免慢回應誤判）
+              await waitUntilCondition(() => lastLikeApiSuccess || lastLikeApiError !== null, {
+                timeoutMs: 3000,
+                pollIntervalMs: 100,
+                settleMs: 250,
+              });
 
               const verifyResult = await page.evaluate(minSize => {
                 const bodyText = document.body ? document.body.innerText : '';
@@ -375,7 +380,7 @@ export async function autoLikeInstagram({
                 consecutiveBlockedClicks++;
                 const reason = outcome.failureReason || `愛心狀態被彈回 (${verifyResult.afterLabel})`;
                 console.warn(
-                  `[${formatLogTimestamp()}] ⚠️ [IG] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2]`
+                  `[${formatLogTimestamp()}] ⚠️ [IG] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2] (${href})`
                 );
 
                 if (consecutiveBlockedClicks >= 2) {
