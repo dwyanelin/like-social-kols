@@ -1,4 +1,4 @@
-import { parseUrls } from './utils';
+import { parseUrls, parseStartIndexArg, resolveStartOffset } from './utils';
 import 'dotenv/config';
 
 // YouTube 官方 API 模式：用 OAuth refresh token 換 access token 後呼叫 videos.rate。
@@ -12,6 +12,8 @@ export interface YouTubeApiOptions {
   urls: string[];
   /** 每個頻道最多處理幾支影片 */
   maxVideos?: number;
+  /** 從第幾個目標開始執行（1-based，預設 1） */
+  startIndex?: number;
 }
 
 export interface YouTubeApiResult {
@@ -184,14 +186,23 @@ export function channelParamsFromUrl(targetUrl: string): Record<string, string> 
 export async function autoLikeYouTubeViaApi({
   urls,
   maxVideos = 100,
+  startIndex = 1,
 }: YouTubeApiOptions): Promise<YouTubeApiResult> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 YouTube 目標 URL，跳過。');
     return { likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 };
   }
 
+  const startOffset = resolveStartOffset(urls.length, startIndex);
+  if (startOffset >= urls.length) {
+    console.warn(`⚠️ [YT-API] 指定的起始編號 (${startIndex}) 超過目標總數 (${urls.length})，跳過。`);
+    return { likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 };
+  }
+
+  const startNote =
+    startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
   console.log(
-    `🤖 啟動 YouTube 自動按讚 (官方 API 模式)，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts，遇 403 配額耗盡將優雅熔斷)...`
+    `🤖 啟動 YouTube 自動按讚 (官方 API 模式)，共 ${urls.length} 個目標${startNote} (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts，遇 403 配額耗盡將優雅熔斷)...`
   );
 
   let token: string;
@@ -211,7 +222,7 @@ export async function autoLikeYouTubeViaApi({
     estimatedUnitsUsed += 1;
   };
 
-  for (let idx = 0; idx < urls.length; idx++) {
+  for (let idx = startOffset; idx < urls.length; idx++) {
     const targetUrl = urls[idx];
     console.log(`\n➡️ [YT-API] 目前目標 (${idx + 1}/${urls.length}): ${targetUrl}`);
     try {
@@ -332,9 +343,16 @@ export default autoLikeYouTubeViaApi;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  let startIndex = 1;
+  try {
+    startIndex = parseStartIndexArg();
+  } catch (e) {
+    console.error(`❌ ${(e as Error).message}`);
+    process.exit(1);
+  }
   if (!hasYouTubeApiCredentials()) {
     console.error('❌ 缺少 YT_OAUTH_CLIENT_ID / YT_OAUTH_CLIENT_SECRET / YT_OAUTH_REFRESH_TOKEN，請先執行 `pnpm auth:yt`。');
     process.exit(1);
   }
-  autoLikeYouTubeViaApi({ urls: parseUrls('YT_TARGET_URLS') });
+  autoLikeYouTubeViaApi({ urls: parseUrls('YT_TARGET_URLS'), startIndex });
 }

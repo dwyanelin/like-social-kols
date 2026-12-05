@@ -25,6 +25,8 @@ import {
   createSession,
   saveStorageState,
   parseUrls,
+  parseStartIndexArg,
+  resolveStartOffset,
   humanDelayMs,
   jitter,
   sleep,
@@ -324,6 +326,29 @@ describe('scripts/utils', () => {
 
       process.env.TEST_URLS = 'https://facebook.com/your-target-page';
       expect(parseUrls('TEST_URLS')).toEqual([]);
+    });
+  });
+
+  describe('parseStartIndexArg & resolveStartOffset', () => {
+    it('defaults to 1 when no CLI arg is given and parses valid 1-based positive integers', () => {
+      expect(parseStartIndexArg([])).toBe(1);
+      expect(parseStartIndexArg(['--'])).toBe(1);
+      expect(parseStartIndexArg(['36'])).toBe(36);
+      expect(parseStartIndexArg(['--', '12'])).toBe(12);
+    });
+
+    it('throws clear error on 0, negative numbers, or non-numeric input', () => {
+      expect(() => parseStartIndexArg(['0'])).toThrow('>= 1');
+      expect(() => parseStartIndexArg(['-5'])).toThrow('正整數');
+      expect(() => parseStartIndexArg(['abc'])).toThrow('正整數');
+    });
+
+    it('converts 1-based startIndex to bounded 0-based offset', () => {
+      expect(resolveStartOffset(86)).toBe(0);
+      expect(resolveStartOffset(86, 1)).toBe(0);
+      expect(resolveStartOffset(86, 36)).toBe(35);
+      expect(resolveStartOffset(86, 999)).toBe(86);
+      expect(resolveStartOffset(86, Number.NaN)).toBe(0);
     });
   });
 
