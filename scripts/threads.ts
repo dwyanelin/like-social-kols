@@ -2,6 +2,8 @@ import {
   createSession,
   saveStorageState,
   parseUrls,
+  parseStartIndexArg,
+  resolveStartOffset,
   validatePlatformSessions,
   getContextPlatformSessions,
   humanDelayMs,
@@ -24,6 +26,8 @@ export interface ThreadsOptions {
   maxClicks?: number;
   /** 單次執行總按讚安全上限 */
   maxSessionClicks?: number;
+  /** 從第幾個目標開始執行（1-based，預設 1） */
+  startIndex?: number;
 }
 
 const THREADS_CHECKPOINT_URL_RE = /\/(login|challenge|checkpoint|two_factor)\b/i;
@@ -46,17 +50,26 @@ export async function autoLikeThreads({
   maxScrolls = 30,
   maxClicks = 250,
   maxSessionClicks,
+  startIndex = 1,
 }: ThreadsOptions): Promise<void> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 Threads 目標 URL，跳過。');
     return;
   }
 
+  const startOffset = resolveStartOffset(urls.length, startIndex);
+  if (startOffset >= urls.length) {
+    console.warn(`⚠️ [Threads] 指定的起始編號 (${startIndex}) 超過目標總數 (${urls.length})，跳過。`);
+    return;
+  }
+
   const sessionCap =
     maxSessionClicks ?? (parseInt(process.env.THREADS_MAX_LIKES_PER_RUN || '', 10) || 250);
 
+  const startNote =
+    startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
   console.log(
-    `🤖 啟動 Threads 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
+    `🤖 啟動 Threads 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
   const session = await createSession();
@@ -191,7 +204,7 @@ export async function autoLikeThreads({
       }
     }
 
-    for (let uIdx = 0; uIdx < urls.length; uIdx++) {
+    for (let uIdx = startOffset; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
         console.log(
@@ -520,10 +533,17 @@ export default autoLikeThreads;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  let startIndex = 1;
+  try {
+    startIndex = parseStartIndexArg();
+  } catch (e) {
+    console.error(`❌ ${(e as Error).message}`);
+    process.exit(1);
+  }
   const sessions = validatePlatformSessions();
   if (!sessions || (!sessions.threads && !sessions.instagram)) {
     console.error('❌ Threads 登入已失效，請重新執行 `pnpm login-social`。');
     process.exit(1);
   }
-  autoLikeThreads({ urls: parseUrls('THREADS_TARGET_URLS') });
+  autoLikeThreads({ urls: parseUrls('THREADS_TARGET_URLS'), startIndex });
 }

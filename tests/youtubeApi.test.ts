@@ -500,5 +500,37 @@ describe('scripts/youtubeApi & youtube helpers', () => {
       });
       expect(process.exitCode).toBe(1);
     });
+
+    it('starts from the specified 1-based startIndex and skips when startIndex exceeds total', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const requestedHandles: string[] = [];
+      const fetchMock = vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (url.includes('oauth2.googleapis.com/token')) {
+          return jsonResponse({ access_token: 'tok' });
+        }
+        if (url.includes('/channels?')) {
+          const handle = new URL(url).searchParams.get('forHandle') || '';
+          requestedHandles.push(handle);
+          return jsonResponse({ items: [] });
+        }
+        throw new Error(`Unexpected URL: ${url}`);
+      });
+      vi.stubGlobal('fetch', fetchMock);
+
+      await autoLikeYouTubeViaApi({
+        urls: ['https://www.youtube.com/@first', 'https://www.youtube.com/@second'],
+        startIndex: 2,
+      });
+      expect(requestedHandles).toEqual(['@second']);
+
+      fetchMock.mockClear();
+      const skipped = await autoLikeYouTubeViaApi({
+        urls: ['https://www.youtube.com/@first'],
+        startIndex: 5,
+      });
+      expect(skipped).toEqual({ likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 });
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });

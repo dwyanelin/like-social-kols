@@ -2,6 +2,8 @@ import {
   createSession,
   saveStorageState,
   parseUrls,
+  parseStartIndexArg,
+  resolveStartOffset,
   validatePlatformSessions,
   getContextPlatformSessions,
   humanDelayMs,
@@ -24,6 +26,8 @@ export interface FacebookOptions {
   maxClicks?: number;
   /** 單次執行總按讚安全上限 */
   maxSessionClicks?: number;
+  /** 從第幾個目標開始執行（1-based，預設 1） */
+  startIndex?: number;
 }
 
 const FB_CHECKPOINT_URL_RE = /\/(checkpoint|login|recover|two_step_verification)\b/i;
@@ -64,17 +68,26 @@ export async function autoLikeFacebook({
   maxScrolls = 30,
   maxClicks = 180,
   maxSessionClicks,
+  startIndex = 1,
 }: FacebookOptions): Promise<void> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 Facebook 目標 URL，跳過。');
     return;
   }
 
+  const startOffset = resolveStartOffset(urls.length, startIndex);
+  if (startOffset >= urls.length) {
+    console.warn(`⚠️ [FB] 指定的起始編號 (${startIndex}) 超過目標總數 (${urls.length})，跳過。`);
+    return;
+  }
+
   const sessionCap =
     maxSessionClicks ?? (parseInt(process.env.FB_MAX_LIKES_PER_RUN || '', 10) || 180);
 
+  const startNote =
+    startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
   console.log(
-    `🤖 啟動 Facebook 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
+    `🤖 啟動 Facebook 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
   const session = await createSession();
@@ -126,7 +139,7 @@ export async function autoLikeFacebook({
       return;
     }
 
-    for (let uIdx = 0; uIdx < urls.length; uIdx++) {
+    for (let uIdx = startOffset; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
         console.log(
@@ -388,10 +401,17 @@ export default autoLikeFacebook;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  let startIndex = 1;
+  try {
+    startIndex = parseStartIndexArg();
+  } catch (e) {
+    console.error(`❌ ${(e as Error).message}`);
+    process.exit(1);
+  }
   const sessions = validatePlatformSessions();
   if (!sessions || !sessions.facebook) {
     console.error('❌ Facebook 登入已失效，請重新執行 `pnpm login-social`。');
     process.exit(1);
   }
-  autoLikeFacebook({ urls: parseUrls('FB_TARGET_URLS') });
+  autoLikeFacebook({ urls: parseUrls('FB_TARGET_URLS'), startIndex });
 }

@@ -214,6 +214,35 @@ export function parseUrls(envVar: string): string[] {
 }
 
 /**
+ * 解析 CLI 傳入的 1-based 起始目標編號（例如 `pnpm like:ig 36` -> 回傳 36）。
+ * - 未傳入時回傳 1（從第 1 個目標開始）
+ * - 自動忽略 pnpm 可能傳入的 `--` 分隔符
+ * - 若傳入非正整數則拋出清楚錯誤訊息
+ */
+export function parseStartIndexArg(argv: string[] = process.argv.slice(2)): number {
+  const args = argv.filter(a => a !== '--');
+  if (args.length === 0) return 1;
+
+  const raw = args[0].trim();
+  if (!/^\d+$/.test(raw)) {
+    throw new Error(`起始目標編號必須為正整數（從 1 開始），收到: "${args[0]}"`);
+  }
+  const oneBased = parseInt(raw, 10);
+  if (oneBased < 1) {
+    throw new Error(`起始目標編號必須 >= 1，收到: ${oneBased}`);
+  }
+  return oneBased;
+}
+
+/**
+ * 將 1-based 起始目標編號轉為安全的 0-based 陣列起點（預設 1 -> 0；若超過總數則回傳 total）。
+ */
+export function resolveStartOffset(total: number, startIndex: number = 1): number {
+  if (!Number.isFinite(startIndex) || startIndex <= 1) return 0;
+  return Math.min(Math.floor(startIndex) - 1, total);
+}
+
+/**
  * 每次按讚之間的「擬人化」隨機間隔（毫秒）。
  * 預設為 2~5 秒，可透過環境變數 DELAY_MIN_MS / DELAY_MAX_MS 調整。
  */
