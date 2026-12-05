@@ -2,6 +2,8 @@ import {
   createSession,
   saveStorageState,
   parseUrls,
+  parseStartIndexArg,
+  resolveStartOffset,
   validatePlatformSessions,
   getContextPlatformSessions,
   humanDelayMs,
@@ -31,6 +33,8 @@ export interface InstagramOptions {
   maxSessionClicks?: number;
   /** (相容舊參數) 每個帳號最多處理幾則貼文 */
   maxPosts?: number;
+  /** 從第幾個目標開始執行（1-based，預設 1） */
+  startIndex?: number;
 }
 
 const IG_CHECKPOINT_URL_RE = /\/(challenge|accounts\/login|checkpoint|two_factor)\b/i;
@@ -61,9 +65,16 @@ export async function autoLikeInstagram({
   maxClicks = 100,
   maxSessionClicks,
   maxPosts,
+  startIndex = 1,
 }: InstagramOptions): Promise<void> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 Instagram 目標 URL，跳過。');
+    return;
+  }
+
+  const startOffset = resolveStartOffset(urls.length, startIndex);
+  if (startOffset >= urls.length) {
+    console.warn(`⚠️ [IG] 指定的起始編號 (${startIndex}) 超過目標總數 (${urls.length})，跳過。`);
     return;
   }
 
@@ -71,8 +82,10 @@ export async function autoLikeInstagram({
   const sessionCap =
     maxSessionClicks ?? (parseInt(process.env.IG_MAX_LIKES_PER_RUN || '', 10) || 100);
 
+  const startNote =
+    startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
   console.log(
-    `🤖 啟動 Instagram 自動按讚，共 ${urls.length} 個目標 (每帳號最多捲動 ${maxScrolls} 次、按 ${effectiveMaxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
+    `🤖 啟動 Instagram 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${effectiveMaxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
   const session = await createSession();
@@ -123,7 +136,7 @@ export async function autoLikeInstagram({
       return;
     }
 
-    for (let uIdx = 0; uIdx < urls.length; uIdx++) {
+    for (let uIdx = startOffset; uIdx < urls.length; uIdx++) {
       if (rateLimitedAbort) break;
       if (totalSessionClicks >= sessionCap) {
         console.log(
@@ -525,10 +538,17 @@ export default autoLikeInstagram;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  let startIndex = 1;
+  try {
+    startIndex = parseStartIndexArg();
+  } catch (e) {
+    console.error(`❌ ${(e as Error).message}`);
+    process.exit(1);
+  }
   const sessions = validatePlatformSessions();
   if (!sessions || !sessions.instagram) {
     console.error('❌ Instagram 登入已失效，請重新執行 `pnpm login-social`。');
     process.exit(1);
   }
-  autoLikeInstagram({ urls: parseUrls('IG_TARGET_URLS') });
+  autoLikeInstagram({ urls: parseUrls('IG_TARGET_URLS'), startIndex });
 }

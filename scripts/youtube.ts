@@ -1,10 +1,19 @@
-import { createSession, parseUrls, validatePlatformSessions, humanDelayMs } from './utils';
+import {
+  createSession,
+  parseUrls,
+  parseStartIndexArg,
+  resolveStartOffset,
+  validatePlatformSessions,
+  humanDelayMs,
+} from './utils';
 import 'dotenv/config';
 
 export interface YouTubeOptions {
   urls: string[];
   /** 每個頻道最多處理幾支影片 */
   maxVideos?: number;
+  /** 從第幾個目標開始執行（1-based，預設 1） */
+  startIndex?: number;
 }
 
 // YouTube 頻道頁的影片清單經歷過多次改版，新舊 DOM 都要支援：
@@ -64,20 +73,35 @@ export function normalizeYouTubeWatchHrefs(rawHrefs: (string | null | undefined)
   return result;
 }
 
-export async function autoLikeYouTube({ urls, maxVideos = 100 }: YouTubeOptions): Promise<void> {
+export async function autoLikeYouTube({
+  urls,
+  maxVideos = 100,
+  startIndex = 1,
+}: YouTubeOptions): Promise<void> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 YouTube 目標 URL，跳過。');
     return;
   }
 
-  console.log(`🤖 啟動 YouTube 自動按讚，共 ${urls.length} 個目標 (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts)...`);
+  const startOffset = resolveStartOffset(urls.length, startIndex);
+  if (startOffset >= urls.length) {
+    console.warn(`⚠️ [YT] 指定的起始編號 (${startIndex}) 超過目標總數 (${urls.length})，跳過。`);
+    return;
+  }
+
+  const startNote =
+    startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
+  console.log(
+    `🤖 啟動 YouTube 自動按讚，共 ${urls.length} 個目標${startNote} (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts)...`
+  );
 
   const session = await createSession();
   const { page } = session;
 
   try {
-    for (const targetUrl of urls) {
-      console.log(`\n➡️ [YT] 目前目標: ${targetUrl}`);
+    for (let idx = startOffset; idx < urls.length; idx++) {
+      const targetUrl = urls[idx];
+      console.log(`\n➡️ [YT] 目前目標 (${idx + 1}/${urls.length}): ${targetUrl}`);
       await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
 
       console.log('⏳ [YT] 正在等待頁面載入內容...');
@@ -219,10 +243,17 @@ export default autoLikeYouTube;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  let startIndex = 1;
+  try {
+    startIndex = parseStartIndexArg();
+  } catch (e) {
+    console.error(`❌ ${(e as Error).message}`);
+    process.exit(1);
+  }
   const sessions = validatePlatformSessions();
   if (!sessions || !sessions.youtube) {
     console.error('❌ YouTube 登入已失效，請重新執行 `pnpm login-social`。');
     process.exit(1);
   }
-  autoLikeYouTube({ urls: parseUrls('YT_TARGET_URLS') });
+  autoLikeYouTube({ urls: parseUrls('YT_TARGET_URLS'), startIndex });
 }
