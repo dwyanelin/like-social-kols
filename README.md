@@ -95,11 +95,11 @@ pnpm start              # 執行全部目標（單視窗依序執行 FB → IG �
 pnpm start:meta         # 只跑 Meta 三平台（FB → IG → Threads，略過 YouTube；本機 launchd 排程即使用此指令）
 pnpm setup:launchd      # 設定 macOS launchd 每日排程（自動執行 pnpm start:meta）
 pnpm sync-secrets       # 手動將本機 .env 的 YT_TARGET_URLS 同步至 GitHub Secrets
-pnpm like:fb            # 只跑 Facebook
-pnpm like:yt            # 只跑 YouTube（瀏覽器模式）
-pnpm like:yt:api        # 只跑 YouTube（官方 API 模式）
-pnpm like:ig            # 只跑 Instagram
-pnpm like:threads       # 只跑 Threads
+pnpm like:fb [起始編號]       # 只跑 Facebook（可選：例如 pnpm like:fb 10 從第 10 個目標開始）
+pnpm like:yt [起始編號]       # 只跑 YouTube（瀏覽器模式）
+pnpm like:yt:api [起始編號]   # 只跑 YouTube（官方 API 模式）
+pnpm like:ig [起始編號]       # 只跑 Instagram（可選：例如 pnpm like:ig 36 從第 36 個目標開始）
+pnpm like:threads [起始編號]  # 只跑 Threads
 pnpm typecheck          # TypeScript 型別檢查
 ```
 
