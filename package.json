@@ -13,7 +13,6 @@
     "sync-secrets": "tsx scripts/syncSecrets.ts",
     "login-social": "tsx scripts/login.ts",
     "auth:yt": "tsx scripts/youtubeAuth.ts",
-    "export-state": "tsx scripts/exportState.ts",
     "like:fb": "tsx scripts/facebook.ts",
     "like:yt": "tsx scripts/youtube.ts",
     "like:yt:api": "tsx scripts/youtubeApi.ts",
