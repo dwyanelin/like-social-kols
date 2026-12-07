@@ -104,54 +104,35 @@ pnpm like:threads [起始編號]  # 只跑 Threads
 pnpm typecheck          # TypeScript 型別檢查
 ```
 
-### GitHub Actions 自動排程
+### GitHub Actions 自動排程（YouTube 官方 API）
 
-此專案已設定 GitHub Actions，**每天台灣時間中午 12:00** 自動執行一次。
+此專案已設定 GitHub Actions，**每天台灣時間中午 12:00** 自動透過 YouTube 官方 API 執行按讚（Meta 三平台改由本機 macOS `launchd` 排程執行）。
 
 #### 設定步驟
 
-1. **產生 state.json 密鑰**（在本機執行）：
-
-   ```bash
-   pnpm export-state
-   ```
-
-   會輸出 `state.b64` 並顯示各平台登入狀態。接著更新 Secret：
-
-   ```bash
-   gh secret set STATE_JSON_B64 < state.b64
-   # 或 pbcopy < state.b64 後手動貼到 GitHub
-   ```
-
-2. **到 GitHub Repo → Settings → Secrets and variables → Actions**，新增以下 Secrets：
+1. **到 GitHub Repo → Settings → Secrets and variables → Actions**，新增以下 Secrets：
 
    | Secret 名稱 | 值 |
    |---|---|
-   | `STATE_JSON_B64` | 上一步產生的內容 |
-   | `FB_TARGET_URLS` | Facebook 目標 URL（逗號分隔） |
-   | `YT_TARGET_URLS` | YouTube 目標 URL（逗號分隔） |
-   | `IG_TARGET_URLS` | Instagram 目標 URL（逗號分隔） |
-   | `THREADS_TARGET_URLS` | Threads 目標 URL（逗號分隔） |
-   | `YT_OAUTH_CLIENT_ID` | （建議）YouTube API 模式的 OAuth client id |
-   | `YT_OAUTH_CLIENT_SECRET` | （建議）YouTube API 模式的 OAuth client secret |
-   | `YT_OAUTH_REFRESH_TOKEN` | （建議）`pnpm auth:yt` 取得的 refresh token |
+   | `YT_TARGET_URLS` | YouTube 目標 URL（逗號分隔；本機有設 `gh` CLI 時也會由 `pnpm sync-secrets` 自動同步） |
+   | `YT_OAUTH_CLIENT_ID` | YouTube API 模式的 OAuth client id |
+   | `YT_OAUTH_CLIENT_SECRET` | YouTube API 模式的 OAuth client secret |
+   | `YT_OAUTH_REFRESH_TOKEN` | `pnpm auth:yt` 取得的 refresh token |
 
-3. 也可以到 **Actions** 頁面手動點 **Run workflow** 立即觸發。
+2. 也可以到 **Actions** 頁面手動點 **Run workflow** 立即觸發。
 
-#### ⚠️ Cookie 過期
+#### ⚠️ 本機 Cookie 過期
 
-社群平台的登入 Cookie 有時效性（FB 約 90 天，其他平台數月）。當某平台 Cookie 失效時，**workflow 會以失敗結束並在 log 指出是哪個平台**，此時：
+社群平台的瀏覽器登入 Cookie 有時效性（FB 約 90 天，其他平台數月）。當本機執行的平台 Cookie 失效時，log 會指出是哪個平台，重新登入即可：
 
 ```bash
-pnpm login-social          # 重新登入失效的平台
-pnpm export-state   # 重新產生 state.b64
-gh secret set STATE_JSON_B64 < state.b64
+pnpm login-social
 ```
 
 ## 專案結構
 
 ```
-├── index.ts              # 主入口，四平台並行執行
+├── index.ts              # 主入口，單視窗依序執行
 ├── scripts/
 │   ├── utils.ts          # 共用工具（逐平台 Cookie 驗證、瀏覽器建立）
 │   ├── facebook.ts       # Facebook 按讚邏輯
@@ -160,8 +141,7 @@ gh secret set STATE_JSON_B64 < state.b64
 │   ├── youtubeAuth.ts    # YouTube OAuth 授權，取得 refresh token
 │   ├── instagram.ts      # Instagram 按讚邏輯
 │   ├── threads.ts        # Threads 按讚邏輯
-│   ├── login.ts          # 手動登入腳本
-│   └── exportState.ts    # 產生 GitHub Secret 用的 state.b64
+│   └── login.ts          # 手動登入腳本
 ├── .env.example          # 環境變數範本
 ├── .github/workflows/
 │   └── auto-like.yml     # GitHub Actions 排程設定
@@ -173,4 +153,4 @@ gh secret set STATE_JSON_B64 < state.b64
 
 - 本工具僅供個人使用，請勿濫用以免帳號被封鎖
 - `DELAY_MS` 建議至少 2000ms，太快可能觸發平台風控
-- `state.json` / `state.b64` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）
+- `state.json` 與 `.chrome-profile/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）

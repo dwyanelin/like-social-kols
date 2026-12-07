@@ -3,7 +3,6 @@ node_modules/
 .chrome-profile/
 .env
 state.json
-state.b64
 logs/
 coverage/
 .DS_Store

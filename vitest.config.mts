@@ -18,7 +18,6 @@ export default defineConfig({
         'scripts/youtubeApi.ts',
         'scripts/syncSecrets.ts',
         'scripts/setupLaunchd.ts',
-        'scripts/exportState.ts',
         'scripts/checkRunHealth.ts',
       ],
       thresholds: {
