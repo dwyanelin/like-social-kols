@@ -1,9 +1,10 @@
 import {
   createSession,
+  ensureBrowserProfile,
+  getContextPlatformSessions,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
-  validatePlatformSessions,
   humanDelayMs,
 } from './utils';
 import 'dotenv/config';
@@ -96,9 +97,17 @@ export async function autoLikeYouTube({
   );
 
   const session = await createSession();
-  const { page } = session;
+  const { context, page } = session;
 
   try {
+    // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若已缺漏或過期立即秒停
+    const initialSessions = await getContextPlatformSessions(context);
+    if (!initialSessions.youtube) {
+      console.error('🚫 [YT] 偵測到瀏覽器缺少有效的 YouTube 登入 Cookie（SAPISID / __Secure-3PAPISID），中止 YouTube 任務。');
+      console.error('   請在本機執行 `pnpm login-social` 重新登入。');
+      process.exitCode = 1;
+      return;
+    }
     for (let idx = startOffset; idx < urls.length; idx++) {
       const targetUrl = urls[idx];
       console.log(`\n➡️ [YT] 目前目標 (${idx + 1}/${urls.length}): ${targetUrl}`);
@@ -250,9 +259,7 @@ if (require.main === module) {
     console.error(`❌ ${(e as Error).message}`);
     process.exit(1);
   }
-  const sessions = validatePlatformSessions();
-  if (!sessions || !sessions.youtube) {
-    console.error('❌ YouTube 登入已失效，請重新執行 `pnpm login-social`。');
+  if (!ensureBrowserProfile()) {
     process.exit(1);
   }
   autoLikeYouTube({ urls: parseUrls('YT_TARGET_URLS'), startIndex });
