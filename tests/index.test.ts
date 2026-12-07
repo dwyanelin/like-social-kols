@@ -107,14 +107,14 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/kol1'],
       maxScrolls: 30,
-      maxClicks: 200,
-      maxSessionClicks: 200,
+      maxClicks: 250,
+      maxSessionClicks: 250,
     });
     expect(autoLikeInstagramMock).toHaveBeenCalledWith({
       urls: ['https://ig.com/kol2'],
       maxScrolls: 30,
-      maxClicks: 150,
-      maxSessionClicks: 150,
+      maxClicks: 200,
+      maxSessionClicks: 200,
     });
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
@@ -212,8 +212,8 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/1', 'https://fb.com/2'],
       maxScrolls: 30,
-      maxClicks: 200,
-      maxSessionClicks: 200,
+      maxClicks: 250,
+      maxSessionClicks: 250,
       startIndex: 2,
     });
     expect(autoLikeInstagramMock).not.toHaveBeenCalled();
