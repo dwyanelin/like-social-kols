@@ -401,18 +401,26 @@ export function consumeOneTimeRerunSkips(
   return new Set();
 }
 
-/**
- * 供自癒 Agent 呼叫的單次智慧補跑準備工具：
- * 1. 硬性強制「每日最多補跑 1 次」熔斷保護
- * 2. 自動將當日已 100% 達標的平台寫入單次跳過清單（只補跑未完成的平台，避免重複開頁與風控風險）
- * 3. 清除今日執行標記讓 launchd 自動接手補跑
- */
-export function prepareOneTimeRerun(options: { logDir?: string; now?: Date } = {}): {
+export type PrepareRerunMode = 'same_day_rerun' | 'cross_day_unlock';
+
+export interface PrepareRerunResult {
   triggered: boolean;
+  mode?: PrepareRerunMode;
+  consumedTodayQuota: boolean;
   reason?: string;
   skipPlatforms: MetaPlatformKey[];
   rerunPlatforms: MetaPlatformKey[];
-} {
+}
+
+/**
+ * 供自癒 Agent 呼叫的單次智慧補跑準備工具：
+ * 1. 同日失敗（report.date === today）：硬性強制「每日最多補跑 1 次」熔斷保護，寫入今日跳過清單並清除今日標記與冷卻時間戳
+ * 2. 跨日失敗（report.date < today）：若今日尚未執行且昨日屬大面積漏跑，僅解除昨日 20 小時冷卻鎖以啟動今日正常首輪，
+ *    並將熔斷標記記在昨日 (report.date)，絕不消耗今日 (today) 的 1 次自動補跑額度
+ */
+export function prepareOneTimeRerun(
+  options: { logDir?: string; now?: Date } = {}
+): PrepareRerunResult {
   const logDir = path.resolve(options.logDir || 'logs');
   const today = formatLogTimestamp(options.now || new Date()).slice(0, 10);
 
@@ -420,22 +428,21 @@ export function prepareOneTimeRerun(options: { logDir?: string; now?: Date } = {
   if (fs.existsSync(lockDir)) {
     const reason = '目前已有執行中的按讚任務 (.launchd.lock 存在)，取消重複觸發。';
     console.warn(`⚠️ [PrepareRerun] ${reason}`);
-    return { triggered: false, reason, skipPlatforms: [], rerunPlatforms: [] };
+    return {
+      triggered: false,
+      consumedTodayQuota: false,
+      reason,
+      skipPlatforms: [],
+      rerunPlatforms: [],
+    };
   }
 
   const autoHealStampFile = path.join(logDir, 'last-auto-heal-date.txt');
-  if (
-    fs.existsSync(autoHealStampFile) &&
-    fs.readFileSync(autoHealStampFile, 'utf8').trim() === today
-  ) {
-    const reason = `今日 (${today}) 已動用過 1 次自動補跑額度，熔斷保護生效，不再重複觸發。`;
-    console.warn(`🛑 [PrepareRerun] ${reason}`);
-    return { triggered: false, reason, skipPlatforms: [], rerunPlatforms: [] };
-  }
+  const lastAutoHealDate = fs.existsSync(autoHealStampFile)
+    ? fs.readFileSync(autoHealStampFile, 'utf8').trim()
+    : '';
 
-  let skipPlatforms: MetaPlatformKey[] = [];
-  let rerunPlatforms: MetaPlatformKey[] = [];
-
+  let report: Partial<RunHealthReport> | null = null;
   const dispatchedFile = path.join(logDir, 'last-dispatched-heal.json');
   const lastHealthFile = path.join(logDir, 'last-run-health.json');
   const sourceFile = fs.existsSync(dispatchedFile)
@@ -446,16 +453,114 @@ export function prepareOneTimeRerun(options: { logDir?: string; now?: Date } = {
 
   if (sourceFile) {
     try {
-      const report = JSON.parse(fs.readFileSync(sourceFile, 'utf8')) as Partial<RunHealthReport>;
-      if (report.date === today) {
-        skipPlatforms = Array.isArray(report.completedPlatforms) ? report.completedPlatforms : [];
-        rerunPlatforms = Array.isArray(report.incompletePlatforms)
-          ? report.incompletePlatforms
-          : [];
-      }
+      report = JSON.parse(fs.readFileSync(sourceFile, 'utf8')) as Partial<RunHealthReport>;
     } catch {
-      // 若讀取報告失敗則退回全平台補跑
+      report = null;
     }
+  }
+
+  const reportDate = typeof report?.date === 'string' && report.date ? report.date : today;
+  const isCrossDayReport = reportDate < today;
+
+  if (isCrossDayReport) {
+    const successStampFile = path.join(logDir, 'last-success-date.txt');
+    const lastSuccessDate = fs.existsSync(successStampFile)
+      ? fs.readFileSync(successStampFile, 'utf8').trim()
+      : '';
+    if (lastSuccessDate === today) {
+      const reason = `今日 (${today}) 已執行過當日正常任務，略過昨日 (${reportDate}) 的過期補跑請求。`;
+      console.warn(`ℹ️ [PrepareRerun] ${reason}`);
+      return {
+        triggered: false,
+        consumedTodayQuota: false,
+        reason,
+        skipPlatforms: [],
+        rerunPlatforms: [],
+      };
+    }
+
+    if (lastAutoHealDate === today) {
+      const reason = `今日 (${today}) 已動用過 1 次自動補跑額度，熔斷保護生效，不再重複觸發。`;
+      console.warn(`🛑 [PrepareRerun] ${reason}`);
+      return {
+        triggered: false,
+        consumedTodayQuota: false,
+        reason,
+        skipPlatforms: [],
+        rerunPlatforms: [],
+      };
+    }
+
+    if (lastAutoHealDate === reportDate) {
+      const reason = `該日 (${reportDate}) 已觸發過跨日解鎖，熔斷保護生效，不再重複觸發。`;
+      console.warn(`🛑 [PrepareRerun] ${reason}`);
+      return {
+        triggered: false,
+        consumedTodayQuota: false,
+        reason,
+        skipPlatforms: [],
+        rerunPlatforms: [],
+      };
+    }
+
+    if (report?.mostlyIncomplete === false) {
+      const reason = `昨日 (${reportDate}) 非大面積漏跑，保留 20 小時冷卻鎖，待冷卻期滿由今日正常排程自動執行。`;
+      console.warn(`ℹ️ [PrepareRerun] ${reason}`);
+      return {
+        triggered: false,
+        consumedTodayQuota: false,
+        reason,
+        skipPlatforms: [],
+        rerunPlatforms: [],
+      };
+    }
+
+    fs.mkdirSync(logDir, { recursive: true });
+    // 1. 將熔斷標記記在昨日 (reportDate)，保留今日 (today) 的 1 次自動補跑額度
+    fs.writeFileSync(autoHealStampFile, `${reportDate}\n`, 'utf8');
+
+    // 2. 今日是全新一天的正常首輪執行，不應繼承任何舊的單次跳過設定
+    const skipFile = path.join(logDir, ONE_TIME_SKIP_FILE);
+    if (fs.existsSync(skipFile)) {
+      fs.unlinkSync(skipFile);
+    }
+
+    // 3. 僅清除昨日的 20 小時冷卻時間戳（last-success-date.txt 本身即為昨日，不影響今日啟動）
+    const lastRunTsFile = path.join(logDir, 'last-run-ts.txt');
+    if (fs.existsSync(lastRunTsFile)) {
+      fs.unlinkSync(lastRunTsFile);
+    }
+
+    console.log(
+      `🩹 [PrepareRerun] 偵測到跨日失敗報告 (${reportDate} -> 今日 ${today}) 且今日尚未執行：已解除昨日 20 小時冷卻鎖以啟動今日正常首輪（保留今日 ${today} 的自動補跑額度）`
+    );
+    return {
+      triggered: true,
+      mode: 'cross_day_unlock',
+      consumedTodayQuota: false,
+      skipPlatforms: [],
+      rerunPlatforms: [],
+    };
+  }
+
+  if (lastAutoHealDate === today) {
+    const reason = `今日 (${today}) 已動用過 1 次自動補跑額度，熔斷保護生效，不再重複觸發。`;
+    console.warn(`🛑 [PrepareRerun] ${reason}`);
+    return {
+      triggered: false,
+      consumedTodayQuota: false,
+      reason,
+      skipPlatforms: [],
+      rerunPlatforms: [],
+    };
+  }
+
+  let skipPlatforms: MetaPlatformKey[] = [];
+  let rerunPlatforms: MetaPlatformKey[] = [];
+
+  if (report && report.date === today) {
+    skipPlatforms = Array.isArray(report.completedPlatforms) ? report.completedPlatforms : [];
+    rerunPlatforms = Array.isArray(report.incompletePlatforms) ? report.incompletePlatforms : [];
   }
 
   fs.mkdirSync(logDir, { recursive: true });
@@ -485,7 +590,13 @@ export function prepareOneTimeRerun(options: { logDir?: string; now?: Date } = {
   console.log(
     `🩹 [PrepareRerun] 已啟動今日單次智慧補跑 (跳過已完成: ${skipPlatforms.join(', ') || '無'} | 待補跑: ${rerunPlatforms.join(', ') || '全部'})`
   );
-  return { triggered: true, skipPlatforms, rerunPlatforms };
+  return {
+    triggered: true,
+    mode: 'same_day_rerun',
+    consumedTodayQuota: true,
+    skipPlatforms,
+    rerunPlatforms,
+  };
 }
 
 export function runHealthCheck(options: {

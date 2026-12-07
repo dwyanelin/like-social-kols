@@ -48,10 +48,9 @@ When `shouldRerunAfterFix` is `true` (significant targets were missed on at leas
    pnpm prepare:rerun
    ```
 2. What `pnpm prepare:rerun` enforces automatically in code:
-   - Refuses to run if `logs/.launchd.lock` exists or if `logs/last-auto-heal-date.txt` already equals today's `YYYY-MM-DD` (hard **1-per-day** circuit breaker).
-   - Writes today's `YYYY-MM-DD` into `logs/last-auto-heal-date.txt`.
-   - Writes `completedPlatforms` (platforms that already hit 100% or safety cap today) into `logs/one-time-skip-platforms.json` so `index.ts` **automatically skips completed platforms** on this recovery run and only re-runs the incomplete platform(s) (and auto-deletes the one-time file immediately upon startup).
-   - Clears `logs/last-success-date.txt` and `logs/last-run-ts.txt` so `launchd` picks up the recovery run within 60 seconds.
+   - Refuses to run if `logs/.launchd.lock` exists or if the target day's circuit breaker in `logs/last-auto-heal-date.txt` has already been used (hard **1-per-day** circuit breaker).
+   - **Same-day failure (`report.date === today`)**: Writes today's `YYYY-MM-DD` into `logs/last-auto-heal-date.txt`, writes `completedPlatforms` into `logs/one-time-skip-platforms.json` so `index.ts` automatically skips already-completed platforms on this recovery run, and clears `logs/last-success-date.txt` and `logs/last-run-ts.txt` so `launchd` picks up the recovery run within 60 seconds.
+   - **Cross-day failure (`report.date < today`)**: If today has not run yet and yesterday's run was `mostlyIncomplete`, lifts only yesterday's 20-hour cooldown (`logs/last-run-ts.txt`) so today starts its normal full first run immediately, and stamps `report.date` (NOT `today`) into `logs/last-auto-heal-date.txt` so today's own 1-per-day rerun quota stays intact. If today already ran or yesterday was not `mostlyIncomplete`, refuses to trigger.
 
 ## Step 5: Report to User
 
