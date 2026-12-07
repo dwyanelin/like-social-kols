@@ -66,7 +66,7 @@ const LIKE_BUTTON_SELECTOR = [
 export async function autoLikeFacebook({
   urls,
   maxScrolls = 30,
-  maxClicks = 200,
+  maxClicks = 250,
   maxSessionClicks,
   startIndex = 1,
 }: FacebookOptions): Promise<void> {
@@ -82,7 +82,7 @@ export async function autoLikeFacebook({
   }
 
   const sessionCap =
-    maxSessionClicks ?? (parseInt(process.env.FB_MAX_LIKES_PER_RUN || '', 10) || 200);
+    maxSessionClicks ?? (parseInt(process.env.FB_MAX_LIKES_PER_RUN || '', 10) || 250);
 
   const startNote =
     startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';

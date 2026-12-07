@@ -113,8 +113,8 @@ export async function main(options: MainOptions = {}): Promise<void> {
     await autoLikeFacebook({
       urls: fbUrls,
       maxScrolls: 30,
-      maxClicks: 200,
-      maxSessionClicks: 200,
+      maxClicks: 250,
+      maxSessionClicks: 250,
       ...(fbStartIndex > 1 ? { startIndex: fbStartIndex } : {}),
     });
   }
@@ -123,8 +123,8 @@ export async function main(options: MainOptions = {}): Promise<void> {
     await autoLikeInstagram({
       urls: igUrls,
       maxScrolls: 30,
-      maxClicks: 150,
-      maxSessionClicks: 150,
+      maxClicks: 200,
+      maxSessionClicks: 200,
       ...(igStartIndex > 1 ? { startIndex: igStartIndex } : {}),
     });
   }
