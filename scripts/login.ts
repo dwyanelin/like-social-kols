@@ -331,7 +331,6 @@ export async function runLogin(): Promise<void> {
   console.log('\n正在儲存瀏覽器狀態 (Cookies, Session) 至 state.json...');
   await context.storageState({ path: 'state.json' });
   console.log('🎉 狀態已成功儲存！');
-  console.log('📤 若要更新 GitHub Actions，請接著執行 `pnpm export-state` 並依指示更新 Secret。');
   console.log('💡 下次 Cookie 過期時再跑一次本指令即可：profile 裡的登入通常還活著，全程不用輸入帳密。');
 
   await context.close();

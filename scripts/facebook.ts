@@ -132,7 +132,7 @@ export async function autoLikeFacebook({
         '🚫 [FB] 偵測到瀏覽器缺少有效的 Facebook 登入 Cookie（c_user / xs），立即中止 Facebook 任務！'
       );
       console.error(
-        '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+        '   請在本機執行 `pnpm login-social` 重新登入。'
       );
       authFailed = true;
       process.exitCode = 1;
@@ -217,7 +217,7 @@ export async function autoLikeFacebook({
             console.error('🚫 [FB] 偵測到未登入狀態！Facebook session 已失效，立即中止 Facebook 任務。');
           }
           console.error(
-            '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+            '   請在本機執行 `pnpm login-social` 重新登入。'
           );
           authFailed = true;
           process.exitCode = 1;

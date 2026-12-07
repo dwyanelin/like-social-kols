@@ -64,7 +64,7 @@ export async function main(): Promise<void> {
       if (platform === 'threads' && sessions?.instagram) {
         return true;
       }
-      console.error(`🚫 ${platform} 的登入 Cookie 不存在或已過期，跳過此平台。請重新執行 \`pnpm login-social\` 並更新 STATE_JSON_B64 Secret。`);
+      console.error(`🚫 ${platform} 的登入 Cookie 不存在或已過期，跳過此平台。請重新執行 \`pnpm login-social\` 登入。`);
       skipped.push(platform);
       return false;
     }
@@ -97,7 +97,7 @@ export async function main(): Promise<void> {
 
   if (skipped.length > 0) {
     console.error(`\n❌ [${new Date().toLocaleString()}] 執行結束，但以下平台因登入失效被跳過: ${skipped.join(', ')}`);
-    console.error('   請在本機執行 `pnpm login-social` 重新登入，再執行 `pnpm export-state` 更新 GitHub Secret。');
+    console.error('   請在本機執行 `pnpm login-social` 重新登入。');
     process.exitCode = 1;
     return;
   }
