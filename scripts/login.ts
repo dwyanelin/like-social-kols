@@ -328,9 +328,7 @@ export async function runLogin(): Promise<void> {
     await waitForPlaywrightLogin(page, context, step);
   }
 
-  console.log('\n正在儲存瀏覽器狀態 (Cookies, Session) 至 state.json...');
-  await context.storageState({ path: 'state.json' });
-  console.log('🎉 狀態已成功儲存！');
+  console.log(`\n🎉 所有平台驗證完成！登入狀態已保存在專屬 profile (${PROFILE_DIR}/) 中。`);
   console.log('💡 下次 Cookie 過期時再跑一次本指令即可：profile 裡的登入通常還活著，全程不用輸入帳密。');
 
   await context.close();
