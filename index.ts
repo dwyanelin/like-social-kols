@@ -74,11 +74,11 @@ export async function main(): Promise<void> {
   // 嚴格單視窗依序執行：Facebook → Instagram → Threads（→ YouTube），
   // 確保永遠同一時間只開啟 1 個瀏覽器視窗、不共用鎖定衝突，也避免併發請求觸發 Meta 風控。
   if (canRun('facebook', fbUrls.length > 0)) {
-    await autoLikeFacebook({ urls: fbUrls, maxScrolls: 30, maxClicks: 180, maxSessionClicks: 180 });
+    await autoLikeFacebook({ urls: fbUrls, maxScrolls: 30, maxClicks: 200, maxSessionClicks: 200 });
   }
 
   if (canRun('instagram', igUrls.length > 0)) {
-    await autoLikeInstagram({ urls: igUrls, maxScrolls: 30, maxClicks: 100, maxSessionClicks: 100 });
+    await autoLikeInstagram({ urls: igUrls, maxScrolls: 30, maxClicks: 150, maxSessionClicks: 150 });
   }
 
   if (canRun('threads', threadsUrls.length > 0)) {
