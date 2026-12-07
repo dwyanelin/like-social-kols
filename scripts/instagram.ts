@@ -129,7 +129,7 @@ export async function autoLikeInstagram({
         '🚫 [IG] 偵測到瀏覽器缺少有效的 Instagram 登入 Cookie（sessionid），立即中止 Instagram 任務！'
       );
       console.error(
-        '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+        '   請在本機執行 `pnpm login-social` 重新登入。'
       );
       authFailed = true;
       process.exitCode = 1;
@@ -215,7 +215,7 @@ export async function autoLikeInstagram({
             console.error('🚫 [IG] 偵測到未登入狀態！Instagram session 已失效，立即中止 Instagram 任務。');
           }
           console.error(
-            '   請在本機重新執行 `pnpm login-social`，再用 `pnpm export-state` 更新 STATE_JSON_B64 Secret。'
+            '   請在本機執行 `pnpm login-social` 重新登入。'
           );
           authFailed = true;
           process.exitCode = 1;
