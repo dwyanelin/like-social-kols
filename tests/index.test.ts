@@ -7,8 +7,7 @@ const {
   hasYouTubeApiCredentialsMock,
   autoLikeInstagramMock,
   autoLikeThreadsMock,
-  validatePlatformSessionsMock,
-  usePersistentProfileMock,
+  ensureBrowserProfileMock,
   syncYouTubeSecretsToGitHubMock,
   consumeOneTimeRerunSkipsMock,
 } = vi.hoisted(() => ({
@@ -18,8 +17,7 @@ const {
   hasYouTubeApiCredentialsMock: vi.fn(),
   autoLikeInstagramMock: vi.fn(),
   autoLikeThreadsMock: vi.fn(),
-  validatePlatformSessionsMock: vi.fn(),
-  usePersistentProfileMock: vi.fn(),
+  ensureBrowserProfileMock: vi.fn(),
   syncYouTubeSecretsToGitHubMock: vi.fn(),
   consumeOneTimeRerunSkipsMock: vi.fn(),
 }));
@@ -42,8 +40,7 @@ vi.mock('../scripts/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../scripts/utils')>();
   return {
     ...actual,
-    validatePlatformSessions: validatePlatformSessionsMock,
-    usePersistentProfile: usePersistentProfileMock,
+    ensureBrowserProfile: ensureBrowserProfileMock,
   };
 });
 
@@ -75,14 +72,8 @@ describe('index.ts main orchestration', () => {
     autoLikeYouTubeMock.mockResolvedValue(undefined);
     autoLikeYouTubeViaApiMock.mockResolvedValue({ likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 });
     hasYouTubeApiCredentialsMock.mockReturnValue(false);
-    usePersistentProfileMock.mockReturnValue(false);
+    ensureBrowserProfileMock.mockReturnValue(true);
     consumeOneTimeRerunSkipsMock.mockReturnValue(new Set());
-    validatePlatformSessionsMock.mockReturnValue({
-      facebook: true,
-      youtube: true,
-      instagram: true,
-      threads: true,
-    });
   });
 
   afterEach(() => {
@@ -90,12 +81,11 @@ describe('index.ts main orchestration', () => {
     process.exitCode = originalExitCode;
   });
 
-  it('runs FB -> IG -> Threads in persistent mode without validating state.json and uses YT API when credentials exist', async () => {
+  it('runs FB -> IG -> Threads in persistent profile mode and uses YT API when credentials exist', async () => {
     process.env.FB_TARGET_URLS = 'https://fb.com/kol1';
     process.env.IG_TARGET_URLS = 'https://ig.com/kol2';
     process.env.THREADS_TARGET_URLS = 'https://threads.com/@kol3';
     process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
-    usePersistentProfileMock.mockReturnValue(true);
     hasYouTubeApiCredentialsMock.mockReturnValue(true);
 
     const callOrder: string[] = [];
@@ -107,7 +97,7 @@ describe('index.ts main orchestration', () => {
     await main();
 
     expect(syncYouTubeSecretsToGitHubMock).toHaveBeenCalledOnce();
-    expect(validatePlatformSessionsMock).not.toHaveBeenCalled();
+    expect(ensureBrowserProfileMock).toHaveBeenCalledOnce();
     expect(callOrder).toEqual(['fb', 'ig', 'threads', 'yt-api']);
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/kol1'],
@@ -122,6 +112,22 @@ describe('index.ts main orchestration', () => {
       maxSessionClicks: 150,
     });
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
+    expect(process.exitCode).toBeUndefined();
+  });
+
+  it('skips browser profile check when only running YT API (e.g. GitHub Actions)', async () => {
+    process.env.SKIP_META = 'true';
+    process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
+    hasYouTubeApiCredentialsMock.mockReturnValue(true);
+    ensureBrowserProfileMock.mockReturnValue(false);
+
+    await main();
+
+    expect(ensureBrowserProfileMock).not.toHaveBeenCalled();
+    expect(autoLikeYouTubeViaApiMock).toHaveBeenCalledWith({
+      urls: ['https://youtube.com/@kol4'],
+      maxVideos: 100,
+    });
     expect(process.exitCode).toBeUndefined();
   });
 
@@ -140,55 +146,37 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeThreadsMock).not.toHaveBeenCalled();
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
     expect(autoLikeYouTubeViaApiMock).not.toHaveBeenCalled();
-    expect(validatePlatformSessionsMock).not.toHaveBeenCalled();
+    expect(ensureBrowserProfileMock).not.toHaveBeenCalled();
   });
 
-  it('allows Threads when Instagram session is valid even if Threads session is missing', async () => {
-    process.env.THREADS_TARGET_URLS = 'https://threads.com/@kol3';
-    validatePlatformSessionsMock.mockReturnValue({
-      facebook: false,
-      youtube: false,
-      instagram: true,
-      threads: false,
-    });
-
-    await main();
-
-    expect(autoLikeThreadsMock).toHaveBeenCalledWith({
-      urls: ['https://threads.com/@kol3'],
-      maxScrolls: 30,
-      maxClicks: 250,
-      maxSessionClicks: 250,
-    });
-    expect(process.exitCode).toBeUndefined();
-  });
-
-  it('skips platforms with expired sessions and sets process.exitCode = 1', async () => {
+  it('aborts with exitCode = 1 when browser session is needed but .chrome-profile is missing', async () => {
     process.env.FB_TARGET_URLS = 'https://fb.com/kol1';
-    process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
-    hasYouTubeApiCredentialsMock.mockReturnValue(false);
-    validatePlatformSessionsMock.mockReturnValue({
-      facebook: false,
-      youtube: true,
-      instagram: false,
-      threads: false,
-    });
+    ensureBrowserProfileMock.mockReturnValue(false);
 
     await main();
 
     expect(autoLikeFacebookMock).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('falls back to browser YouTube when API credentials are not configured', async () => {
+    process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
+    hasYouTubeApiCredentialsMock.mockReturnValue(false);
+
+    await main();
+
+    expect(ensureBrowserProfileMock).toHaveBeenCalledOnce();
     expect(autoLikeYouTubeMock).toHaveBeenCalledWith({
       urls: ['https://youtube.com/@kol4'],
       maxVideos: 100,
     });
-    expect(process.exitCode).toBe(1);
+    expect(process.exitCode).toBeUndefined();
   });
 
   it('skips already-completed platforms during one-time smart recovery rerun', async () => {
     process.env.FB_TARGET_URLS = 'https://fb.com/kol1';
     process.env.IG_TARGET_URLS = 'https://ig.com/kol2';
     process.env.THREADS_TARGET_URLS = 'https://threads.com/@kol3';
-    usePersistentProfileMock.mockReturnValue(true);
     consumeOneTimeRerunSkipsMock.mockReturnValue(new Set(['facebook', 'instagram']));
 
     await main();
