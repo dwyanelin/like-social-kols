@@ -94,6 +94,7 @@ YouTube 支援官方 API 按讚（`videos.rate`），**refresh token 不會像 C
 ```bash
 pnpm start              # 執行全部目標（單視窗依序執行 FB → IG → Threads → YT）
 pnpm start:meta         # 只跑 Meta 三平台（FB → IG → Threads，略過 YouTube；本機 launchd 排程即使用此指令）
+pnpm resume:meta        # 自動讀取今日進度（daily-progress.json + 今日日誌），從 FB / IG / Threads 各自最後跑到的目標接續執行（支援 -- --dry-run 預覽）
 pnpm setup:launchd      # 設定 macOS launchd 每日排程（自動執行 pnpm start:meta）
 pnpm sync-secrets       # 手動將本機 .env 的 YT_TARGET_URLS 同步至 GitHub Secrets
 pnpm like:fb [起始編號]       # 只跑 Facebook（可選：例如 pnpm like:fb 10 從第 10 個目標開始）
