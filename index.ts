@@ -7,14 +7,29 @@ import autoLikeThreads from './scripts/threads';
 import { ensureBrowserProfile, parseUrls, PROFILE_DIR } from './scripts/utils';
 import { syncYouTubeSecretsToGitHub } from './scripts/syncSecrets';
 import { consumeOneTimeRerunSkips } from './scripts/checkRunHealth';
+import { resolveTodayMetaResumePlan } from './scripts/resumeProgress';
 
-export async function main(): Promise<void> {
-  console.log(`\n🚀 [${new Date().toLocaleString()}] 開始執行自動按讚...`);
+export interface MainOptions {
+  /** 是否依今日進度（daily-progress.json + 今日 launchd 日誌）從各平台最後造訪的目標續跑 */
+  resume?: boolean;
+  /** 僅預覽續跑計畫，不開啟瀏覽器 */
+  dryRun?: boolean;
+  /** 自訂日誌與進度檔目錄（預設 'logs'） */
+  logDir?: string;
+}
+
+export async function main(options: MainOptions = {}): Promise<void> {
+  const resumeMode = options.resume ?? process.argv.includes('--resume');
+  const dryRun = options.dryRun ?? process.argv.includes('--dry-run');
+
+  console.log(
+    `\n🚀 [${new Date().toLocaleString()}] 開始執行自動按讚${resumeMode ? '（今日進度續跑模式）' : ''}...`
+  );
 
   // 本機執行時，若 .env 的 YT_TARGET_URLS 有異動，自動同步至 GitHub Actions Secrets
   syncYouTubeSecretsToGitHub();
 
-  const oneTimeSkips = consumeOneTimeRerunSkips();
+  const oneTimeSkips = resumeMode ? new Set() : consumeOneTimeRerunSkips();
   if (oneTimeSkips.size > 0) {
     console.log(
       `🩹 [自癒補跑模式] 自動跳過今日已達標完成的平台: ${Array.from(oneTimeSkips).join(', ')}`
@@ -35,9 +50,47 @@ export async function main(): Promise<void> {
   const igUrls = skipInstagram ? [] : parseUrls('IG_TARGET_URLS');
   const threadsUrls = skipThreads ? [] : parseUrls('THREADS_TARGET_URLS');
 
+  let fbStartIndex = 1;
+  let igStartIndex = 1;
+  let threadsStartIndex = 1;
+  let runFb = fbUrls.length > 0;
+  let runIg = igUrls.length > 0;
+  let runThreads = threadsUrls.length > 0;
+
+  if (resumeMode) {
+    const plan = resolveTodayMetaResumePlan({
+      targets: {
+        facebook: fbUrls.length,
+        instagram: igUrls.length,
+        threads: threadsUrls.length,
+      },
+      logDir: options.logDir,
+    });
+
+    console.log(
+      plan.hasAnyProgressToday
+        ? `⏩ [續跑模式] 已讀取今日 (${plan.date}) 進度：`
+        : `ℹ️ [續跑模式] 今日 (${plan.date}) 尚無執行進度紀錄，將從各平台第 1 個目標開始：`
+    );
+    console.log(`   - Facebook: ${plan.platforms.facebook.reason}`);
+    console.log(`   - Instagram: ${plan.platforms.instagram.reason}`);
+    console.log(`   - Threads: ${plan.platforms.threads.reason}`);
+
+    runFb = !plan.platforms.facebook.skip;
+    runIg = !plan.platforms.instagram.skip;
+    runThreads = !plan.platforms.threads.skip;
+    fbStartIndex = plan.platforms.facebook.startIndex;
+    igStartIndex = plan.platforms.instagram.startIndex;
+    threadsStartIndex = plan.platforms.threads.startIndex;
+
+    if (dryRun) {
+      console.log('\n🧪 [Dry-Run] 僅預覽續跑計畫，不開啟瀏覽器。');
+      return;
+    }
+  }
+
   const needsBrowserSession =
-    fbUrls.length + igUrls.length + threadsUrls.length > 0 ||
-    (ytUrls.length > 0 && !hasYouTubeApiCredentials());
+    runFb || runIg || runThreads || (ytUrls.length > 0 && !hasYouTubeApiCredentials());
 
   console.log(
     `📋 目標總覽: FB ${fbUrls.length} 個 | ` +
@@ -56,16 +109,34 @@ export async function main(): Promise<void> {
 
   // 嚴格單視窗依序執行：Facebook → Instagram → Threads（→ YouTube），
   // 確保永遠同一時間只開啟 1 個瀏覽器視窗、不共用鎖定衝突，也避免併發請求觸發 Meta 風控。
-  if (fbUrls.length > 0) {
-    await autoLikeFacebook({ urls: fbUrls, maxScrolls: 30, maxClicks: 200, maxSessionClicks: 200 });
+  if (runFb) {
+    await autoLikeFacebook({
+      urls: fbUrls,
+      maxScrolls: 30,
+      maxClicks: 200,
+      maxSessionClicks: 200,
+      ...(fbStartIndex > 1 ? { startIndex: fbStartIndex } : {}),
+    });
   }
 
-  if (igUrls.length > 0) {
-    await autoLikeInstagram({ urls: igUrls, maxScrolls: 30, maxClicks: 150, maxSessionClicks: 150 });
+  if (runIg) {
+    await autoLikeInstagram({
+      urls: igUrls,
+      maxScrolls: 30,
+      maxClicks: 150,
+      maxSessionClicks: 150,
+      ...(igStartIndex > 1 ? { startIndex: igStartIndex } : {}),
+    });
   }
 
-  if (threadsUrls.length > 0) {
-    await autoLikeThreads({ urls: threadsUrls, maxScrolls: 30, maxClicks: 250, maxSessionClicks: 250 });
+  if (runThreads) {
+    await autoLikeThreads({
+      urls: threadsUrls,
+      maxScrolls: 30,
+      maxClicks: 250,
+      maxSessionClicks: 250,
+      ...(threadsStartIndex > 1 ? { startIndex: threadsStartIndex } : {}),
+    });
   }
 
   if (ytUrls.length > 0) {

@@ -10,6 +10,7 @@ const {
   ensureBrowserProfileMock,
   syncYouTubeSecretsToGitHubMock,
   consumeOneTimeRerunSkipsMock,
+  resolveTodayMetaResumePlanMock,
 } = vi.hoisted(() => ({
   autoLikeFacebookMock: vi.fn(),
   autoLikeYouTubeMock: vi.fn(),
@@ -20,6 +21,7 @@ const {
   ensureBrowserProfileMock: vi.fn(),
   syncYouTubeSecretsToGitHubMock: vi.fn(),
   consumeOneTimeRerunSkipsMock: vi.fn(),
+  resolveTodayMetaResumePlanMock: vi.fn(),
 }));
 
 vi.mock('../scripts/facebook', () => ({ default: autoLikeFacebookMock }));
@@ -35,6 +37,9 @@ vi.mock('../scripts/syncSecrets', () => ({
 }));
 vi.mock('../scripts/checkRunHealth', () => ({
   consumeOneTimeRerunSkips: consumeOneTimeRerunSkipsMock,
+}));
+vi.mock('../scripts/resumeProgress', () => ({
+  resolveTodayMetaResumePlan: resolveTodayMetaResumePlanMock,
 }));
 vi.mock('../scripts/utils', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../scripts/utils')>();
@@ -184,5 +189,59 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeFacebookMock).not.toHaveBeenCalled();
     expect(autoLikeInstagramMock).not.toHaveBeenCalled();
     expect(autoLikeThreadsMock).toHaveBeenCalledOnce();
+  });
+
+  it('resumes Meta platforms from today progress and skips already-completed platforms when resume=true', async () => {
+    process.env.FB_TARGET_URLS = 'https://fb.com/1,https://fb.com/2';
+    process.env.IG_TARGET_URLS = 'https://ig.com/1,https://ig.com/2';
+    process.env.THREADS_TARGET_URLS = 'https://threads.com/1,https://threads.com/2';
+    process.env.SKIP_YOUTUBE = 'true';
+    resolveTodayMetaResumePlanMock.mockReturnValue({
+      date: '2026-12-07',
+      hasAnyProgressToday: true,
+      platforms: {
+        facebook: { platform: 'facebook', totalTargets: 2, startIndex: 2, skip: false, reason: 'from 2' },
+        instagram: { platform: 'instagram', totalTargets: 2, startIndex: 2, skip: true, reason: 'done' },
+        threads: { platform: 'threads', totalTargets: 2, startIndex: 2, skip: false, reason: 'from 2' },
+      },
+    });
+
+    await main({ resume: true });
+
+    expect(consumeOneTimeRerunSkipsMock).not.toHaveBeenCalled();
+    expect(autoLikeFacebookMock).toHaveBeenCalledWith({
+      urls: ['https://fb.com/1', 'https://fb.com/2'],
+      maxScrolls: 30,
+      maxClicks: 200,
+      maxSessionClicks: 200,
+      startIndex: 2,
+    });
+    expect(autoLikeInstagramMock).not.toHaveBeenCalled();
+    expect(autoLikeThreadsMock).toHaveBeenCalledWith({
+      urls: ['https://threads.com/1', 'https://threads.com/2'],
+      maxScrolls: 30,
+      maxClicks: 250,
+      maxSessionClicks: 250,
+      startIndex: 2,
+    });
+  });
+
+  it('prints resume plan and exits without opening browser when resume=true and dryRun=true', async () => {
+    process.env.FB_TARGET_URLS = 'https://fb.com/1';
+    process.env.SKIP_YOUTUBE = 'true';
+    resolveTodayMetaResumePlanMock.mockReturnValue({
+      date: '2026-12-07',
+      hasAnyProgressToday: false,
+      platforms: {
+        facebook: { platform: 'facebook', totalTargets: 1, startIndex: 1, skip: false, reason: 'from 1' },
+        instagram: { platform: 'instagram', totalTargets: 0, startIndex: 1, skip: true, reason: 'none' },
+        threads: { platform: 'threads', totalTargets: 0, startIndex: 1, skip: true, reason: 'none' },
+      },
+    });
+
+    await main({ resume: true, dryRun: true });
+
+    expect(ensureBrowserProfileMock).not.toHaveBeenCalled();
+    expect(autoLikeFacebookMock).not.toHaveBeenCalled();
   });
 });
