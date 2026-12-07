@@ -1,10 +1,9 @@
 import {
   createSession,
-  saveStorageState,
+  ensureBrowserProfile,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
-  validatePlatformSessions,
   getContextPlatformSessions,
   humanDelayMs,
   jitter,
@@ -122,7 +121,6 @@ export async function autoLikeFacebook({
   let consecutiveBlockedClicks = 0;
   let consecutiveNavFailures = 0;
   let rateLimitedAbort = false;
-  let authFailed = false;
 
   try {
     // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若已缺漏或過期立即秒停，連第 1 個網頁都不用開
@@ -134,7 +132,6 @@ export async function autoLikeFacebook({
       console.error(
         '   請在本機執行 `pnpm login-social` 重新登入。'
       );
-      authFailed = true;
       process.exitCode = 1;
       return;
     }
@@ -219,7 +216,6 @@ export async function autoLikeFacebook({
           console.error(
             '   請在本機執行 `pnpm login-social` 重新登入。'
           );
-          authFailed = true;
           process.exitCode = 1;
           break;
         }
@@ -389,9 +385,6 @@ export async function autoLikeFacebook({
     console.error('❌ Facebook 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    if (!authFailed) {
-      await saveStorageState(context);
-    }
     await session.close();
     console.log(`✅ Facebook 任務結束 (本次執行共成功按讚 ${totalSessionClicks} 則)`);
   }
@@ -408,9 +401,7 @@ if (require.main === module) {
     console.error(`❌ ${(e as Error).message}`);
     process.exit(1);
   }
-  const sessions = validatePlatformSessions();
-  if (!sessions || !sessions.facebook) {
-    console.error('❌ Facebook 登入已失效，請重新執行 `pnpm login-social`。');
+  if (!ensureBrowserProfile()) {
     process.exit(1);
   }
   autoLikeFacebook({ urls: parseUrls('FB_TARGET_URLS'), startIndex });

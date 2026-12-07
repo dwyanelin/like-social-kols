@@ -1,13 +1,22 @@
-import { chromium, type Browser, type BrowserContext, type Page } from 'playwright';
+import { chromium, type BrowserContext, type Page } from 'playwright';
 import fs from 'fs';
 
 export const PROFILE_DIR = '.chrome-profile';
 
 export type Platform = 'facebook' | 'youtube' | 'instagram' | 'threads';
 
-/** 本機環境是否可使用持久化 Chrome Profile（不影響日常 Chrome，且保留完整指紋與快取） */
-export function usePersistentProfile(): boolean {
-  return process.env.GITHUB_ACTIONS !== 'true' && fs.existsSync(PROFILE_DIR);
+/** 檢查本機持久化 Chrome Profile（.chrome-profile/）是否存在 */
+export function hasBrowserProfile(): boolean {
+  return fs.existsSync(PROFILE_DIR);
+}
+
+/** 確保本機持久化 Chrome Profile 存在，缺失時印出明確提示並回傳 false */
+export function ensureBrowserProfile(): boolean {
+  if (!hasBrowserProfile()) {
+    console.error(`❌ 未找到瀏覽器設定檔 (${PROFILE_DIR}/)，請先執行 \`pnpm login-social\` 登入。`);
+    return false;
+  }
+  return true;
 }
 
 interface Cookie {
@@ -28,19 +37,6 @@ const PLATFORM_AUTH_COOKIES: Record<Platform, { domainPattern: RegExp; names: st
   instagram: { domainPattern: /instagram\.com$/, names: ['sessionid'] },
   threads: { domainPattern: /threads\.(com|net)$/, names: ['sessionid'] },
 };
-
-function readState(): { cookies: Cookie[]; origins?: unknown[] } | null {
-  if (!fs.existsSync('state.json')) {
-    console.error('❌ 未找到 state.json，請先執行 `pnpm login-social` 登入。');
-    return null;
-  }
-  try {
-    return JSON.parse(fs.readFileSync('state.json', 'utf8'));
-  } catch (e) {
-    console.error('❌ state.json 格式異常:', (e as Error).message);
-    return null;
-  }
-}
 
 /**
  * 評估一組 Cookie 在各平台的登入有效性（至少找到一個關鍵 Cookie 且全部未過期）。
@@ -65,30 +61,13 @@ export function evaluateCookiesForPlatforms(
 }
 
 /**
- * 直接讀取開啟中的 BrowserContext 即時 Cookie（支援本機 .chrome-profile 持久化模式），
+ * 直接讀取開啟中的 BrowserContext 即時 Cookie（.chrome-profile 持久化模式），
  * 用於進平台第 0 秒快篩與導頁後驗證伺服器是否撤銷 Cookie。
  */
 export async function getContextPlatformSessions(
   context: Pick<BrowserContext, 'cookies'>
 ): Promise<Record<Platform, boolean>> {
   const cookies = await context.cookies();
-  return evaluateCookiesForPlatforms(cookies);
-}
-
-/**
- * 逐平台驗證 state.json 中的登入 Cookie 是否存在且未過期。
- * 回傳每個平台的有效性；state.json 缺失或損毀時回傳 null。
- */
-export function validatePlatformSessions(): Record<Platform, boolean> | null {
-  const state = readState();
-  if (!state) return null;
-
-  const cookies = state.cookies || [];
-  if (cookies.length === 0) {
-    console.error('❌ state.json 中沒有任何 Cookie，請重新執行 `pnpm login-social` 登入。');
-    return null;
-  }
-
   return evaluateCookiesForPlatforms(cookies);
 }
 
@@ -102,36 +81,9 @@ export const PAGE_INIT_SCRIPT = [
   "Object.defineProperty(Navigator.prototype, 'webdriver', { get: () => undefined, configurable: true });",
 ].join('\n');
 
-/** 組合 Chrome 啟動參數：僅在 Linux CI/容器環境才加 --no-sandbox，macOS 本機保持完整沙盒且不傳入會觸發 Chrome 警告列的旗標 */
+/** 組合 Chrome 啟動參數：僅在 Linux 環境加 --no-sandbox，macOS 本機保持完整沙盒且不傳入會觸發 Chrome 警告列的旗標 */
 function getChromeArgs(): string[] {
   return process.platform === 'linux' ? ['--no-sandbox'] : [];
-}
-
-/** 建立 Playwright 瀏覽器實例 */
-export async function createBrowser(): Promise<Browser> {
-  // 預設走「有頭 + 真 Chrome」：headless 指紋與 Playwright 自帶 Chromium 的 UA
-  // 是 Meta 最容易辨識的自動化訊號。CI 上以 xvfb 提供虛擬顯示器即可跑有頭模式。
-  // 僅在明確設定 HEADLESS=true 時才無頭（不建議對 Meta 使用）。
-  const channel = process.env.BROWSER_CHANNEL || 'chrome';
-  return chromium.launch({
-    headless: process.env.HEADLESS === 'true',
-    channel,
-    chromiumSandbox: process.platform !== 'linux',
-    args: getChromeArgs(),
-  });
-}
-
-/** 建立已載入登入狀態的瀏覽器 Context */
-export async function createContext(browser: Browser): Promise<BrowserContext> {
-  const context = await browser.newContext({
-    storageState: 'state.json',
-    locale: 'zh-TW',
-    // 與 zh-TW 語系一致，避免「台灣語系卻在 UTC 機房時區」這種自相矛盾的指紋
-    timezoneId: 'Asia/Taipei',
-    viewport: { width: 1280, height: 900 },
-  });
-  await context.addInitScript(PAGE_INIT_SCRIPT);
-  return context;
 }
 
 export interface BrowserSession {
@@ -141,69 +93,28 @@ export interface BrowserSession {
 }
 
 /**
- * 建立瀏覽器 Session：
- * - 本機模式（存在 .chrome-profile）：使用 launchPersistentContext，保留完整快取、IndexedDB 與裝置指紋，
- *   大幅延長 Meta 登入壽命，且與使用者日常 Chrome 完全隔離互不干擾。
- * - CI / 無 profile 模式：退回一般 launch + state.json。
+ * 建立持久化 Chrome Profile Session（.chrome-profile/）：
+ * 保留完整快取、IndexedDB 與裝置指紋，大幅延長 Meta 登入壽命，
+ * 且與使用者日常 Chrome 完全隔離互不干擾。
  */
 export async function createSession(): Promise<BrowserSession> {
-  if (usePersistentProfile()) {
-    const channel = process.env.BROWSER_CHANNEL || 'chrome';
-    const context = await chromium.launchPersistentContext(PROFILE_DIR, {
-      headless: process.env.HEADLESS === 'true',
-      channel,
-      chromiumSandbox: process.platform !== 'linux',
-      args: getChromeArgs(),
-      locale: 'zh-TW',
-      timezoneId: 'Asia/Taipei',
-      viewport: { width: 1280, height: 900 },
-    });
-    await context.addInitScript(PAGE_INIT_SCRIPT);
-    const page = context.pages()[0] ?? await context.newPage();
-    return {
-      context,
-      page,
-      close: () => context.close(),
-    };
-  }
-
-  const browser = await createBrowser();
-  const context = await createContext(browser);
-  const page = await context.newPage();
+  const channel = process.env.BROWSER_CHANNEL || 'chrome';
+  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
+    headless: process.env.HEADLESS === 'true',
+    channel,
+    chromiumSandbox: process.platform !== 'linux',
+    args: getChromeArgs(),
+    locale: 'zh-TW',
+    timezoneId: 'Asia/Taipei',
+    viewport: { width: 1280, height: 900 },
+  });
+  await context.addInitScript(PAGE_INIT_SCRIPT);
+  const page = context.pages()[0] ?? await context.newPage();
   return {
     context,
     page,
-    close: () => browser.close(),
+    close: () => context.close(),
   };
-}
-
-/**
- * 將目前 BrowserContext 的 Cookie 與磁碟上的 state.json 合併寫回，
- * 避免多平台平行執行時互相覆蓋其他平台的最新 Cookie。
- */
-export async function saveStorageState(context: BrowserContext): Promise<void> {
-  try {
-    const currentCookies = await context.cookies();
-    const existing = fs.existsSync('state.json')
-      ? JSON.parse(fs.readFileSync('state.json', 'utf8'))
-      : { cookies: [], origins: [] };
-
-    const cookieMap = new Map<string, Cookie>();
-    for (const c of existing.cookies || []) {
-      cookieMap.set(`${c.domain}|${c.path || '/'}|${c.name}`, c);
-    }
-    for (const c of currentCookies || []) {
-      cookieMap.set(`${c.domain}|${c.path || '/'}|${c.name}`, c);
-    }
-
-    const merged = {
-      cookies: Array.from(cookieMap.values()),
-      origins: existing.origins || [],
-    };
-    fs.writeFileSync('state.json', JSON.stringify(merged, null, 2));
-  } catch {
-    // 忽略儲存過程中的非致命錯誤
-  }
 }
 
 /** 從環境變數解析 URL 陣列 */

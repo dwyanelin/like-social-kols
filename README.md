@@ -62,8 +62,8 @@ pnpm login-social
 
 - 已登入的平台自動跳過
 - 未登入的平台請在視窗中手動登入，**偵測到登入後自動繼續**（不用這個平台按 Enter 跳過）
-- 若需要登入 **YouTube (Google)**，腳本會自動暫時關閉 Playwright 視窗並改以**純淨原生 Chrome** 開啟同一個 `.chrome-profile/`（避開 Google 對自動化瀏覽器的安全封鎖）；登入完成後按 `⌘Q`（或回終端機按 Enter）即可自動接回並匯出
-- 完成後登入狀態匯出到 `state.json`
+- 若需要登入 **YouTube (Google)**，腳本會自動暫時關閉 Playwright 視窗並改以**純淨原生 Chrome** 開啟同一個 `.chrome-profile/`（避開 Google 對自動化瀏覽器的安全封鎖）；登入完成後按 `⌘Q`（或回終端機按 Enter）即可自動接回並驗證
+- 完成後登入狀態會直接保存在 `.chrome-profile/` 中
 
 因為 session 一直活在專用 profile 裡，**之後 Cookie 過期時再跑一次本指令即可，通常全程不用再輸入帳密**。
 
@@ -153,4 +153,4 @@ pnpm login-social
 
 - 本工具僅供個人使用，請勿濫用以免帳號被封鎖
 - `DELAY_MS` 建議至少 2000ms，太快可能觸發平台風控
-- `state.json` 與 `.chrome-profile/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）
+- `.chrome-profile/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）

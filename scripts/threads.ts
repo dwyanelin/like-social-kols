@@ -1,10 +1,9 @@
 import {
   createSession,
-  saveStorageState,
+  ensureBrowserProfile,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
-  validatePlatformSessions,
   getContextPlatformSessions,
   humanDelayMs,
   jitter,
@@ -111,7 +110,6 @@ export async function autoLikeThreads({
   let consecutiveBlockedClicks = 0;
   let consecutiveNavFailures = 0;
   let rateLimitedAbort = false;
-  let authFailed = false;
   let ssoAttempted = false;
 
   const inspectThreadsDomAuth = async () =>
@@ -139,7 +137,6 @@ export async function autoLikeThreads({
 
       const beforeClick = await inspectThreadsDomAuth();
       if (beforeClick.hasNav && !THREADS_CHECKPOINT_URL_RE.test(page.url())) {
-        await saveStorageState(context);
         return true;
       }
 
@@ -166,7 +163,6 @@ export async function autoLikeThreads({
         const afterClickSessions = await getContextPlatformSessions(context);
         const afterClickDom = await inspectThreadsDomAuth();
         if (afterClickSessions.threads || afterClickDom.hasNav) {
-          await saveStorageState(context);
           return true;
         }
       }
@@ -186,7 +182,6 @@ export async function autoLikeThreads({
       console.error(
         '   請在本機執行 `pnpm login-social` 重新登入。'
       );
-      authFailed = true;
       process.exitCode = 1;
       return;
     }
@@ -198,7 +193,6 @@ export async function autoLikeThreads({
         console.error(
           '   請在本機執行 `pnpm login-social` 重新登入。'
         );
-        authFailed = true;
         process.exitCode = 1;
         return;
       }
@@ -311,7 +305,6 @@ export async function autoLikeThreads({
           console.error(
             '   請在本機執行 `pnpm login-social` 重新登入。'
           );
-          authFailed = true;
           process.exitCode = 1;
           break;
         }
@@ -521,9 +514,6 @@ export async function autoLikeThreads({
     console.error('❌ Threads 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    if (!authFailed) {
-      await saveStorageState(context);
-    }
     await session.close();
     console.log(`✅ Threads 任務結束 (本次執行共成功按讚 ${totalSessionClicks} 則)`);
   }
@@ -540,9 +530,7 @@ if (require.main === module) {
     console.error(`❌ ${(e as Error).message}`);
     process.exit(1);
   }
-  const sessions = validatePlatformSessions();
-  if (!sessions || (!sessions.threads && !sessions.instagram)) {
-    console.error('❌ Threads 登入已失效，請重新執行 `pnpm login-social`。');
+  if (!ensureBrowserProfile()) {
     process.exit(1);
   }
   autoLikeThreads({ urls: parseUrls('THREADS_TARGET_URLS'), startIndex });
