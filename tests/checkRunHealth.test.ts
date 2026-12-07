@@ -300,6 +300,8 @@ describe('scripts/checkRunHealth', () => {
       const res = prepareOneTimeRerun({ logDir: tmpDir, now: fixedNow });
       expect(res).toEqual({
         triggered: true,
+        mode: 'same_day_rerun',
+        consumedTodayQuota: true,
         skipPlatforms: ['facebook', 'instagram'],
         rerunPlatforms: ['threads'],
       });
@@ -312,7 +314,128 @@ describe('scripts/checkRunHealth', () => {
       // Second attempt on same day is blocked by 1-per-day circuit breaker
       const second = prepareOneTimeRerun({ logDir: tmpDir, now: fixedNow });
       expect(second.triggered).toBe(false);
+      expect(second.consumedTodayQuota).toBe(false);
       expect(second.reason).toContain('熔斷保護');
+    });
+
+    it('unlocks yesterday 20h cooldown on cross-day major failure without consuming today rerun quota', () => {
+      const todayNow = new Date(2026, 11, 7, 11, 50, 0);
+      fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-12-06\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796548500\n', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpDir, ONE_TIME_SKIP_FILE),
+        JSON.stringify({ date: '2026-12-06', skip: ['facebook'] }),
+        'utf8'
+      );
+      fs.writeFileSync(
+        path.join(tmpDir, 'last-dispatched-heal.json'),
+        JSON.stringify({
+          date: '2026-12-06',
+          mostlyIncomplete: true,
+          completedPlatforms: ['facebook'],
+          incompletePlatforms: ['instagram', 'threads'],
+        }),
+        'utf8'
+      );
+
+      const unlock = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(unlock).toEqual({
+        triggered: true,
+        mode: 'cross_day_unlock',
+        consumedTodayQuota: false,
+        skipPlatforms: [],
+        rerunPlatforms: [],
+      });
+      // Cooldown lock and stale skip file are cleared; yesterday's success date remains (< today)
+      expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, ONE_TIME_SKIP_FILE))).toBe(false);
+      expect(fs.readFileSync(path.join(tmpDir, 'last-success-date.txt'), 'utf8').trim()).toBe(
+        '2026-12-06'
+      );
+      // Circuit breaker is stamped to yesterday (2026-12-06), NOT today (2026-12-07)
+      expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
+        '2026-12-06'
+      );
+
+      // Calling again for the same yesterday report is blocked
+      const duplicateCrossDay = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(duplicateCrossDay.triggered).toBe(false);
+      expect(duplicateCrossDay.reason).toContain('2026-12-06');
+
+      // If today's first run (2026-12-07) later fails, today STILL has its full 1-time rerun quota
+      fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-12-07\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796615400\n', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpDir, 'last-dispatched-heal.json'),
+        JSON.stringify({
+          date: '2026-12-07',
+          mostlyIncomplete: true,
+          completedPlatforms: ['facebook'],
+          incompletePlatforms: ['instagram', 'threads'],
+        }),
+        'utf8'
+      );
+
+      const sameDayRerun = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(sameDayRerun).toEqual({
+        triggered: true,
+        mode: 'same_day_rerun',
+        consumedTodayQuota: true,
+        skipPlatforms: ['facebook'],
+        rerunPlatforms: ['instagram', 'threads'],
+      });
+      expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
+        '2026-12-07'
+      );
+    });
+
+    it('skips cross-day unlock when today already ran, yesterday was not mostlyIncomplete, or today quota was already used', () => {
+      const todayNow = new Date(2026, 11, 7, 14, 0, 0);
+      fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796548500\n', 'utf8');
+      fs.writeFileSync(
+        path.join(tmpDir, 'last-dispatched-heal.json'),
+        JSON.stringify({
+          date: '2026-12-06',
+          mostlyIncomplete: true,
+          completedPlatforms: [],
+          incompletePlatforms: ['facebook'],
+        }),
+        'utf8'
+      );
+
+      // Case 1: today already ran
+      fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-12-07\n', 'utf8');
+      const alreadyRan = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(alreadyRan.triggered).toBe(false);
+      expect(alreadyRan.reason).toContain('已執行過當日正常任務');
+      expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(true);
+
+      // Case 2: today quota already used (never downgrade stamp to yesterday)
+      fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-12-06\n', 'utf8');
+      fs.writeFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), '2026-12-07\n', 'utf8');
+      const quotaUsed = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(quotaUsed.triggered).toBe(false);
+      expect(quotaUsed.reason).toContain('2026-12-07');
+      expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
+        '2026-12-07'
+      );
+
+      // Case 3: yesterday was not mostlyIncomplete -> keep 20h cooldown
+      fs.unlinkSync(path.join(tmpDir, 'last-auto-heal-date.txt'));
+      fs.writeFileSync(
+        path.join(tmpDir, 'last-dispatched-heal.json'),
+        JSON.stringify({
+          date: '2026-12-06',
+          mostlyIncomplete: false,
+          completedPlatforms: ['facebook', 'instagram'],
+          incompletePlatforms: ['threads'],
+        }),
+        'utf8'
+      );
+      const minorFail = prepareOneTimeRerun({ logDir: tmpDir, now: todayNow });
+      expect(minorFail.triggered).toBe(false);
+      expect(minorFail.reason).toContain('保留 20 小時冷卻鎖');
+      expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(true);
     });
 
     it('refuses to prepare rerun if .launchd.lock currently exists', () => {
