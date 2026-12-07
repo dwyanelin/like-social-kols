@@ -15,6 +15,7 @@ import {
   waitForPageSignals,
   classifyPageAuthState,
 } from './utils';
+import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
 
 export interface FacebookOptions {
@@ -147,6 +148,7 @@ export async function autoLikeFacebook({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [FB] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
+      recordDailyPlatformProgress('facebook', uIdx + 1, urls.length);
 
       try {
         await gotoWithRetry(page, targetUrl);
@@ -352,6 +354,10 @@ export async function autoLikeFacebook({
         console.log(
           `ℹ️ [FB] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或選擇器失效。`
         );
+      }
+
+      if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
+        recordDailyPlatformProgress('facebook', urls.length, urls.length, { completedAll: true });
       }
       } catch (targetErr) {
         if (isBrowserClosedError(targetErr)) {

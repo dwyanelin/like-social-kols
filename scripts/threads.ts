@@ -15,6 +15,7 @@ import {
   waitForPageSignals,
   classifyPageAuthState,
 } from './utils';
+import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
 
 export interface ThreadsOptions {
@@ -209,6 +210,7 @@ export async function autoLikeThreads({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [Threads] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
+      recordDailyPlatformProgress('threads', uIdx + 1, urls.length);
 
       try {
         await gotoWithRetry(page, targetUrl);
@@ -481,6 +483,10 @@ export async function autoLikeThreads({
         console.log(
           `ℹ️ [Threads] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或尚無貼文。`
         );
+      }
+
+      if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
+        recordDailyPlatformProgress('threads', urls.length, urls.length, { completedAll: true });
       }
       } catch (targetErr) {
         if (isBrowserClosedError(targetErr)) {
