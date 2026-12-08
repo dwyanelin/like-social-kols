@@ -122,7 +122,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       urls: fbUrls,
       maxScrolls: 30,
       maxClicks: 120,
-      maxSessionClicks: 300,
+      maxSessionClicks: 500,
       ...(fbStartIndex > 1 ? { startIndex: fbStartIndex } : {}),
     });
   }
@@ -132,7 +132,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       urls: igUrls,
       maxScrolls: 30,
       maxClicks: 120,
-      maxSessionClicks: 300,
+      maxSessionClicks: 500,
       ...(igStartIndex > 1 ? { startIndex: igStartIndex } : {}),
     });
   }
@@ -142,7 +142,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       urls: threadsUrls,
       maxScrolls: 30,
       maxClicks: 120,
-      maxSessionClicks: 300,
+      maxSessionClicks: 500,
       ...(threadsStartIndex > 1 ? { startIndex: threadsStartIndex } : {}),
     });
   }
