@@ -55,15 +55,17 @@ cp .env.example .env
 首次使用或 Cookie 過期時，需要手動登入一次：
 
 ```bash
-pnpm login-social
+pnpm login-social       # 依序驗證／登入全部平台（Meta + YouTube）
+pnpm login:meta         # 只登入／驗證 Meta 三平台（.chrome-profile/）
+pnpm login:yt           # 只登入／驗證 YouTube（.chrome-profile-yt/）
 ```
 
-會開啟一個**專用的常駐 Chrome profile**（`.chrome-profile/`，與你日常的 Chrome 分開），依序處理 Facebook → Instagram → Threads → YouTube：
+會依平台使用**各自獨立的常駐 Chrome profile**（皆與你日常 Chrome 分開，且 Meta 與 YouTube 互不鎖定、可同時執行）：
 
-- 已登入的平台自動跳過
-- 未登入的平台請在視窗中手動登入，**偵測到登入後自動繼續**（不用這個平台按 Enter 跳過）
-- 若需要登入 **YouTube (Google)**，腳本會自動暫時關閉 Playwright 視窗並改以**純淨原生 Chrome** 開啟同一個 `.chrome-profile/`（避開 Google 對自動化瀏覽器的安全封鎖）；登入完成後按 `⌘Q`（或回終端機按 Enter）即可自動接回並驗證
-- 完成後登入狀態會直接保存在 `.chrome-profile/` 中
+- **Meta 三平台（Facebook / Instagram / Threads）**：`.chrome-profile/`
+- **YouTube (Google)**：`.chrome-profile-yt/`
+- 已登入的平台自動跳過；未登入的平台請在視窗中手動登入，**偵測到登入後自動繼續**（不用這個平台按 Enter 跳過）
+- 若需要登入 **YouTube (Google)**，腳本會自動改以**純淨原生 Chrome** 開啟 `.chrome-profile-yt/`（避開 Google 對自動化瀏覽器的安全封鎖）；登入完成後按 `⌘Q`（或回終端機按 Enter）即可自動接回並驗證
 
 因為 session 一直活在專用 profile 裡，**之後 Cookie 過期時再跑一次本指令即可，通常全程不用再輸入帳密**。
 
@@ -154,4 +156,4 @@ pnpm login-social
 
 - 本工具僅供個人使用，請勿濫用以免帳號被封鎖
 - `DELAY_MS` 建議至少 2000ms，太快可能觸發平台風控
-- `.chrome-profile/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）
+- `.chrome-profile/` 與 `.chrome-profile-yt/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）

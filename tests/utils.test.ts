@@ -13,12 +13,16 @@ vi.mock('playwright', () => ({
 
 import {
   PROFILE_DIR,
+  YT_PROFILE_DIR,
   PAGE_INIT_SCRIPT,
   hasBrowserProfile,
   ensureBrowserProfile,
+  isProfileInUseError,
+  ProfileLockedError,
   evaluateCookiesForPlatforms,
   getContextPlatformSessions,
   createSession,
+  openSessionSafely,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
@@ -59,11 +63,39 @@ describe('scripts/utils', () => {
       expect(ensureBrowserProfile()).toBe(true);
     });
 
-    it('returns false and logs guidance when .chrome-profile does not exist', () => {
+    it('returns false and logs pnpm login-social when Meta profile does not exist', () => {
       vi.spyOn(fs, 'existsSync').mockReturnValue(false);
       expect(hasBrowserProfile()).toBe(false);
       expect(ensureBrowserProfile()).toBe(false);
       expect(console.error).toHaveBeenCalledWith(expect.stringContaining('pnpm login-social'));
+    });
+
+    it('checks YT_PROFILE_DIR independently and logs pnpm login:yt when missing', () => {
+      vi.spyOn(fs, 'existsSync').mockImplementation((p) => p === PROFILE_DIR);
+      expect(hasBrowserProfile(YT_PROFILE_DIR)).toBe(false);
+      expect(ensureBrowserProfile(YT_PROFILE_DIR)).toBe(false);
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining('pnpm login:yt'));
+      expect(console.error).toHaveBeenCalledWith(expect.stringContaining(YT_PROFILE_DIR));
+    });
+  });
+
+  describe('isProfileInUseError & ProfileLockedError', () => {
+    it('detects zh-TW, en, and ProcessSingleton profile lock errors from message or Playwright log array', () => {
+      expect(isProfileInUseError(new Error('[pid=1][out] 正於現有瀏覽器工作階段中開啟。'))).toBe(true);
+      expect(isProfileInUseError(new Error('Opening in existing browser session.'))).toBe(true);
+      expect(isProfileInUseError('ProcessSingleton: profile appears to be in use')).toBe(true);
+      expect(
+        isProfileInUseError({
+          message: 'Target page, context or browser has been closed',
+          log: ['  - [pid=1][out] 正於現有瀏覽器工作階段中開啟。'],
+        })
+      ).toBe(true);
+    });
+
+    it('returns false for unrelated or empty errors', () => {
+      expect(isProfileInUseError(null)).toBe(false);
+      expect(isProfileInUseError(undefined)).toBe(false);
+      expect(isProfileInUseError(new Error('net::ERR_INTERNET_DISCONNECTED'))).toBe(false);
     });
   });
 
@@ -124,6 +156,84 @@ describe('scripts/utils', () => {
         viewport: { width: 1280, height: 900 },
       });
       expect(session.page).toBe(createdPage);
+    });
+
+    it('supports launching a custom profile directory (YT_PROFILE_DIR)', async () => {
+      const fakePage = { id: 'yt-page' };
+      const fakeContext = {
+        addInitScript: vi.fn().mockResolvedValue(undefined),
+        pages: vi.fn().mockReturnValue([fakePage]),
+        newPage: vi.fn(),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      launchPersistentContextMock.mockResolvedValue(fakeContext);
+
+      await createSession(YT_PROFILE_DIR);
+      expect(launchPersistentContextMock).toHaveBeenCalledWith(
+        YT_PROFILE_DIR,
+        expect.objectContaining({ locale: 'zh-TW' }),
+      );
+    });
+
+    it('converts Playwright profile-in-use launch failure into friendly ProfileLockedError', async () => {
+      const playwrightErr = Object.assign(
+        new Error('browserType.launchPersistentContext: Target page, context or browser has been closed'),
+        { log: ['  - [pid=89598][out] 正於現有瀏覽器工作階段中開啟。'] },
+      );
+      launchPersistentContextMock.mockRejectedValue(playwrightErr);
+
+      await expect(createSession(YT_PROFILE_DIR)).rejects.toBeInstanceOf(ProfileLockedError);
+      await expect(createSession(YT_PROFILE_DIR)).rejects.toThrow(
+        `⚠️ ${YT_PROFILE_DIR}/ 正被另一個任務使用中，請等它結束後再重試。`,
+      );
+    });
+
+    it('rethrows non-lock launch errors unchanged', async () => {
+      const otherErr = new Error('Executable does not exist');
+      launchPersistentContextMock.mockRejectedValue(otherErr);
+
+      await expect(createSession()).rejects.toBe(otherErr);
+    });
+  });
+
+  describe('openSessionSafely', () => {
+    const originalExitCode = process.exitCode;
+
+    afterEach(() => {
+      process.exitCode = originalExitCode;
+    });
+
+    it('returns session when launch succeeds', async () => {
+      const fakePage = { id: 'ok' };
+      const fakeContext = {
+        addInitScript: vi.fn().mockResolvedValue(undefined),
+        pages: vi.fn().mockReturnValue([fakePage]),
+        close: vi.fn().mockResolvedValue(undefined),
+      };
+      launchPersistentContextMock.mockResolvedValue(fakeContext);
+
+      const session = await openSessionSafely(PROFILE_DIR);
+      expect(session?.page).toBe(fakePage);
+    });
+
+    it('logs friendly error, sets exitCode = 1, and returns null when profile is locked', async () => {
+      process.exitCode = undefined;
+      launchPersistentContextMock.mockRejectedValue(
+        new Error('Opening in existing browser session.'),
+      );
+
+      const session = await openSessionSafely(PROFILE_DIR);
+      expect(session).toBeNull();
+      expect(process.exitCode).toBe(1);
+      expect(console.error).toHaveBeenCalledWith(
+        `⚠️ ${PROFILE_DIR}/ 正被另一個任務使用中，請等它結束後再重試。`,
+      );
+    });
+
+    it('rethrows unexpected non-lock errors', async () => {
+      const err = new Error('disk full');
+      launchPersistentContextMock.mockRejectedValue(err);
+      await expect(openSessionSafely(PROFILE_DIR)).rejects.toBe(err);
     });
   });
 

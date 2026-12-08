@@ -1,6 +1,7 @@
 import {
-  createSession,
+  openSessionSafely,
   ensureBrowserProfile,
+  PROFILE_DIR,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
@@ -73,7 +74,8 @@ export async function autoLikeThreads({
     `🤖 啟動 Threads 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
-  const session = await createSession();
+  const session = await openSessionSafely(PROFILE_DIR);
+  if (!session) return;
   const { context, page } = session;
 
   // 監聽 Threads 後端 GraphQL 按讚回應，捕捉頻率限制或錯誤

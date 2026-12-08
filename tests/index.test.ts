@@ -50,6 +50,7 @@ vi.mock('../scripts/utils', async (importOriginal) => {
 });
 
 import { main } from '../index';
+import { PROFILE_DIR, YT_PROFILE_DIR } from '../scripts/utils';
 
 describe('index.ts main orchestration', () => {
   const originalEnv = { ...process.env };
@@ -160,17 +161,31 @@ describe('index.ts main orchestration', () => {
 
     await main();
 
+    expect(ensureBrowserProfileMock).toHaveBeenCalledWith(PROFILE_DIR);
     expect(autoLikeFacebookMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBe(1);
   });
 
-  it('falls back to browser YouTube when API credentials are not configured', async () => {
+  it('aborts with exitCode = 1 when browser YouTube is needed but .chrome-profile-yt is missing', async () => {
+    process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
+    hasYouTubeApiCredentialsMock.mockReturnValue(false);
+    ensureBrowserProfileMock.mockReturnValue(false);
+
+    await main();
+
+    expect(ensureBrowserProfileMock).toHaveBeenCalledWith(YT_PROFILE_DIR);
+    expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
+    expect(process.exitCode).toBe(1);
+  });
+
+  it('falls back to browser YouTube using YT_PROFILE_DIR when API credentials are not configured', async () => {
     process.env.YT_TARGET_URLS = 'https://youtube.com/@kol4';
     hasYouTubeApiCredentialsMock.mockReturnValue(false);
 
     await main();
 
     expect(ensureBrowserProfileMock).toHaveBeenCalledOnce();
+    expect(ensureBrowserProfileMock).toHaveBeenCalledWith(YT_PROFILE_DIR);
     expect(autoLikeYouTubeMock).toHaveBeenCalledWith({
       urls: ['https://youtube.com/@kol4'],
       maxVideos: 100,

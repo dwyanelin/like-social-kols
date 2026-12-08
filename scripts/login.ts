@@ -2,37 +2,129 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { chromium, type BrowserContext, type Page } from 'playwright';
-import { PAGE_INIT_SCRIPT, PROFILE_DIR } from './utils';
+import {
+  PAGE_INIT_SCRIPT,
+  PROFILE_DIR,
+  YT_PROFILE_DIR,
+  hasBrowserProfile,
+  isProfileInUseError,
+  ProfileLockedError,
+} from './utils';
 
-// 使用專用的常駐 Chrome profile（.chrome-profile/，已被 .gitignore 排除）：
-// 第一次需要手動登入各平台，之後 session 會一直活在 profile 裡，
+// 使用專用的常駐 Chrome profile（已被 .gitignore 排除）：
+// - Meta 三平台（FB / IG / Threads）：.chrome-profile/
+// - YouTube (Google)：.chrome-profile-yt/
+// 兩者分開存放，讓 Meta 與 YouTube 瀏覽器任務可以同時執行互不鎖定，
 // 且完全與你平常使用的 Chrome 隔離互不干擾。
 // （無法直接用日常的 Chrome 視窗：Chrome 136+ 禁止對正式 profile 進行遠端控制）
 
 export interface LoginStep {
+  id: 'facebook' | 'instagram' | 'threads' | 'youtube';
+  group: 'meta' | 'youtube';
   name: string;
   url: string;
+  /** 該平台使用的持久化 Chrome profile 目錄 */
+  profileDir: string;
   /** 判斷已登入的關鍵 Cookie（符合任一名稱即視為具備該 Cookie） */
   cookie: { domainPattern: RegExp; names: string[] };
   /**
    * 是否改以「純淨原生 Chrome」（不經 Playwright / CDP）進行手動登入：
-   * Google 登入頁會封鎖自動化瀏覽器，因此 YouTube 需先關閉 Playwright 釋放 profile 鎖定，
-   * 改以純淨原生 Chrome 開啟同一個 .chrome-profile/ 完成登入後，再接回 Playwright 驗證與匯出。
+   * Google 登入頁會封鎖自動化瀏覽器，因此 YouTube 需改以純淨原生 Chrome
+   * 開啟專屬 .chrome-profile-yt/ 完成登入後，再接回 Playwright 驗證。
    */
   useNativeBrowser?: boolean;
 }
 
 export const LOGIN_STEPS: LoginStep[] = [
-  { name: 'Facebook', url: 'https://www.facebook.com', cookie: { domainPattern: /facebook\.com$/, names: ['c_user'] } },
-  { name: 'Instagram', url: 'https://www.instagram.com', cookie: { domainPattern: /instagram\.com$/, names: ['sessionid'] } },
-  { name: 'Threads', url: 'https://www.threads.com', cookie: { domainPattern: /threads\.(com|net)$/, names: ['sessionid'] } },
   {
+    id: 'facebook',
+    group: 'meta',
+    name: 'Facebook',
+    url: 'https://www.facebook.com',
+    profileDir: PROFILE_DIR,
+    cookie: { domainPattern: /facebook\.com$/, names: ['c_user'] },
+  },
+  {
+    id: 'instagram',
+    group: 'meta',
+    name: 'Instagram',
+    url: 'https://www.instagram.com',
+    profileDir: PROFILE_DIR,
+    cookie: { domainPattern: /instagram\.com$/, names: ['sessionid'] },
+  },
+  {
+    id: 'threads',
+    group: 'meta',
+    name: 'Threads',
+    url: 'https://www.threads.com',
+    profileDir: PROFILE_DIR,
+    cookie: { domainPattern: /threads\.(com|net)$/, names: ['sessionid'] },
+  },
+  {
+    id: 'youtube',
+    group: 'youtube',
     name: 'YouTube (Google)',
     url: 'https://www.youtube.com',
+    profileDir: YT_PROFILE_DIR,
     cookie: { domainPattern: /(youtube|google)\.com$/, names: ['SAPISID', '__Secure-3PAPISID'] },
     useNativeBrowser: true,
   },
 ];
+
+const LOGIN_TARGET_ALIASES: Record<string, Array<LoginStep['id']>> = {
+  all: ['facebook', 'instagram', 'threads', 'youtube'],
+  meta: ['facebook', 'instagram', 'threads'],
+  fb: ['facebook'],
+  facebook: ['facebook'],
+  ig: ['instagram'],
+  instagram: ['instagram'],
+  threads: ['threads'],
+  yt: ['youtube'],
+  youtube: ['youtube'],
+};
+
+/** 依 CLI 參數篩選要登入/驗證的平台（省略時預設全部平台） */
+export function selectLoginSteps(args: string[] = process.argv.slice(2)): LoginStep[] {
+  const tokens = args.map(a => a.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length === 0) return [...LOGIN_STEPS];
+
+  const selectedIds = new Set<LoginStep['id']>();
+  for (const token of tokens) {
+    const matched = LOGIN_TARGET_ALIASES[token];
+    if (!matched) {
+      throw new Error(
+        `不支援的登入目標 "${token}"。可用參數：meta、yt（或 fb / ig / threads / youtube / all），省略則檢查全部平台。`
+      );
+    }
+    for (const id of matched) {
+      selectedIds.add(id);
+    }
+  }
+
+  return LOGIN_STEPS.filter(step => selectedIds.has(step.id));
+}
+
+export interface ProfileStepGroup {
+  profileDir: string;
+  steps: LoginStep[];
+}
+
+/** 依 profileDir 將登入步驟分組並保留原始順序 */
+export function groupStepsByProfile(steps: LoginStep[]): ProfileStepGroup[] {
+  const groups = new Map<string, LoginStep[]>();
+  for (const step of steps) {
+    const existing = groups.get(step.profileDir);
+    if (existing) {
+      existing.push(step);
+    } else {
+      groups.set(step.profileDir, [step]);
+    }
+  }
+  return Array.from(groups.entries()).map(([profileDir, groupSteps]) => ({
+    profileDir,
+    steps: groupSteps,
+  }));
+}
 
 /** 依作業系統與環境變數列出系統原生 Chrome 執行檔候選路徑 */
 export function getChromeCandidatePaths(
@@ -180,16 +272,24 @@ export async function terminateChildProcess(
   });
 }
 
-async function openPersistentContext(): Promise<{ context: BrowserContext; page: Page }> {
-  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
-    headless: false,
-    channel: 'chrome', // 使用系統 Chrome，避免自動化指紋與警告列
-    chromiumSandbox: process.platform !== 'linux',
-    args: process.platform === 'linux' ? ['--no-sandbox'] : [],
-    locale: 'zh-TW',
-    timezoneId: 'Asia/Taipei',
-    viewport: { width: 1280, height: 900 },
-  });
+async function openPersistentContext(profileDir: string): Promise<{ context: BrowserContext; page: Page }> {
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(profileDir, {
+      headless: false,
+      channel: 'chrome', // 使用系統 Chrome，避免自動化指紋與警告列
+      chromiumSandbox: process.platform !== 'linux',
+      args: process.platform === 'linux' ? ['--no-sandbox'] : [],
+      locale: 'zh-TW',
+      timezoneId: 'Asia/Taipei',
+      viewport: { width: 1280, height: 900 },
+    });
+  } catch (err) {
+    if (isProfileInUseError(err)) {
+      throw new ProfileLockedError(profileDir);
+    }
+    throw err;
+  }
   await context.addInitScript(PAGE_INIT_SCRIPT);
   const page = context.pages()[0] ?? await context.newPage();
   return { context, page };
@@ -247,14 +347,14 @@ async function waitForPlaywrightLogin(page: Page, context: BrowserContext, step:
 }
 
 /**
- * 以純淨原生 Chrome 開啟同一個 `.chrome-profile/` 供使用者完成 Google/YouTube 登入，
+ * 以純淨原生 Chrome 開啟該平台專屬 profile（例如 `.chrome-profile-yt/`）供使用者完成 Google/YouTube 登入，
  * 避免 Playwright 遠端控制觸發 Google「這個瀏覽器或應用程式可能有安全疑慮」封鎖。
  */
 async function loginWithNativeChrome(
   chromePath: string,
   step: LoginStep
 ): Promise<{ context: BrowserContext; page: Page }> {
-  const args = buildNativeChromeArgs(PROFILE_DIR, step.url);
+  const args = buildNativeChromeArgs(step.profileDir, step.url);
   const child = spawn(chromePath, args, { stdio: 'ignore' });
 
   let spawnError: Error | null = null;
@@ -266,7 +366,7 @@ async function loginWithNativeChrome(
     child.once('exit', () => resolve('closed'));
   });
 
-  console.log(`👉 [${step.name}] 已以「純淨原生 Chrome」開啟 ${step.url}（無自動化標記，不會被 Google 擋）。`);
+  console.log(`👉 [${step.name}] 已以「純淨原生 Chrome」開啟 ${step.url}（使用 ${step.profileDir}/，無自動化標記，不會被 Google 擋）。`);
   if (process.platform === 'darwin') {
     console.log('   請在該視窗完成 Google 登入，完成後按「⌘Q 結束該 Chrome 視窗」，或回到終端機按 Enter（腳本會自動關閉該視窗並繼續；不用此平台可直接按 Enter 跳過）...');
   } else {
@@ -287,7 +387,7 @@ async function loginWithNativeChrome(
   // 稍候 Chrome 完成釋放 profile SingletonLock 與寫入 Cookie 資料庫
   await new Promise(r => setTimeout(r, 500));
 
-  const reopened = await openPersistentContext();
+  const reopened = await openPersistentContext(step.profileDir);
   await reopened.page.goto(step.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
   await reopened.page.waitForTimeout(2500);
 
@@ -301,37 +401,75 @@ async function loginWithNativeChrome(
 }
 
 export async function runLogin(): Promise<void> {
-  console.log(`正在啟動瀏覽器（使用專屬常駐 profile: ${PROFILE_DIR}/，完全不影響日常 Chrome）...`);
-  let { context, page } = await openPersistentContext();
-
-  for (const step of LOGIN_STEPS) {
-    console.log(`\n🔍 [${step.name}] 正在開啟 ${step.url} 驗證登入狀態...`);
-    await page.goto(step.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
-    await page.waitForTimeout(2500);
-
-    if (await isActuallyLoggedIn(page, context, step)) {
-      console.log(`✅ [${step.name}] 驗證已登入，跳過。`);
-      continue;
-    }
-
-    if (step.useNativeBrowser) {
-      const chromePath = resolveChromeExecutable();
-      if (chromePath) {
-        console.log(`⚠️ [${step.name}] Google 會封鎖自動化瀏覽器登入，暫時關閉目前視窗並改以純淨原生 Chrome 開啟 ${PROFILE_DIR}/...`);
-        await context.close();
-        ({ context, page } = await loginWithNativeChrome(chromePath, step));
-        continue;
-      }
-      console.warn(`⚠️ [${step.name}] 找不到系統原生 Chrome 執行檔，退回目前視窗登入（可設定 CHROME_EXECUTABLE_PATH 指定路徑，或改用 \`pnpm auth:yt\`）。`);
-    }
-
-    await waitForPlaywrightLogin(page, context, step);
+  let selectedSteps: LoginStep[];
+  try {
+    selectedSteps = selectLoginSteps();
+  } catch (err) {
+    console.error(`❌ ${(err as Error).message}`);
+    process.exit(1);
+    return;
   }
 
-  console.log(`\n🎉 所有平台驗證完成！登入狀態已保存在專屬 profile (${PROFILE_DIR}/) 中。`);
-  console.log('💡 下次 Cookie 過期時再跑一次本指令即可：profile 裡的登入通常還活著，全程不用輸入帳密。');
+  const profileGroups = groupStepsByProfile(selectedSteps);
 
-  await context.close();
+  try {
+    for (const group of profileGroups) {
+      const { profileDir, steps } = group;
+
+      // 全新的原生瀏覽器 profile（例如首次建立 .chrome-profile-yt/）：直接開純淨原生 Chrome 登入，省去多開一次 Playwright
+      if (steps.length === 1 && steps[0].useNativeBrowser && !hasBrowserProfile(profileDir)) {
+        const chromePath = resolveChromeExecutable();
+        if (chromePath) {
+          console.log(`\n🆕 [${steps[0].name}] 尚未建立 ${profileDir}/，直接以純淨原生 Chrome 開啟供您登入...`);
+          const reopened = await loginWithNativeChrome(chromePath, steps[0]);
+          await reopened.context.close();
+          continue;
+        }
+      }
+
+      console.log(`\n正在啟動瀏覽器（使用專屬常駐 profile: ${profileDir}/，完全不影響日常 Chrome）...`);
+      let { context, page } = await openPersistentContext(profileDir);
+
+      try {
+        for (const step of steps) {
+          console.log(`\n🔍 [${step.name}] 正在開啟 ${step.url} 驗證登入狀態...`);
+          await page.goto(step.url, { waitUntil: 'domcontentloaded' }).catch(() => {});
+          await page.waitForTimeout(2500);
+
+          if (await isActuallyLoggedIn(page, context, step)) {
+            console.log(`✅ [${step.name}] 驗證已登入，跳過。`);
+            continue;
+          }
+
+          if (step.useNativeBrowser) {
+            const chromePath = resolveChromeExecutable();
+            if (chromePath) {
+              console.log(`⚠️ [${step.name}] Google 會封鎖自動化瀏覽器登入，暫時關閉目前視窗並改以純淨原生 Chrome 開啟 ${profileDir}/...`);
+              await context.close();
+              ({ context, page } = await loginWithNativeChrome(chromePath, step));
+              continue;
+            }
+            console.warn(`⚠️ [${step.name}] 找不到系統原生 Chrome 執行檔，退回目前視窗登入（可設定 CHROME_EXECUTABLE_PATH 指定路徑，或改用 \`pnpm auth:yt\`）。`);
+          }
+
+          await waitForPlaywrightLogin(page, context, step);
+        }
+      } finally {
+        await context.close().catch(() => {});
+      }
+    }
+  } catch (err) {
+    if (err instanceof ProfileLockedError) {
+      console.error(`\n${err.message}`);
+      process.exit(1);
+      return;
+    }
+    throw err;
+  }
+
+  const savedDirs = profileGroups.map(g => `${g.profileDir}/`).join('、');
+  console.log(`\n🎉 所有指定平台驗證完成！登入狀態已保存在專屬 profile (${savedDirs}) 中。`);
+  console.log('💡 下次 Cookie 過期時再跑一次本指令即可：profile 裡的登入通常還活著，全程不用輸入帳密。');
   process.exit(0);
 }
 
