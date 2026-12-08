@@ -16,6 +16,10 @@ import {
   waitForPageSignals,
   classifyPageAuthState,
   isUnavailableProfilePage,
+  inspectThreadsLikeApiResponse,
+  createOneShotWaiter,
+  type ThreadsLikeApiInspection,
+  type OneShotWaiter,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
@@ -78,32 +82,19 @@ export async function autoLikeThreads({
   if (!session) return;
   const { context, page } = session;
 
-  // 監聽 Threads 後端 GraphQL 按讚回應，捕捉頻率限制或錯誤
-  let lastLikeApiError: string | null = null;
+  // 純事件驅動監聽 Threads 後端 GraphQL 按讚回應：一收到成功或頻率限制即 0ms 喚醒，不再固定盲等 1.8 秒
+  let activeLikeWaiter: OneShotWaiter<ThreadsLikeApiInspection> | null = null;
   page.on('response', async res => {
     try {
+      if (!activeLikeWaiter || res.request().method() !== 'POST') return;
       const url = res.url();
-      if (
-        res.request().method() === 'POST' &&
-        (url.includes('/api/graphql') || url.includes('/graphql/query'))
-      ) {
-        const status = res.status();
-        if (status === 429 || status === 400 || status === 403) {
-          lastLikeApiError = `HTTP ${status}`;
-          return;
-        }
-        const text = await res.text();
-        if (
-          text.includes('"xdt_mark_post_like":null') ||
-          text.includes('"xig_media_like":null') ||
-          text.includes('"feedback_required"') ||
-          text.includes('"spam":true') ||
-          text.includes('5004002')
-        ) {
-          lastLikeApiError = text.includes('5004002')
-            ? 'GraphQL 5004002 (頻率限制)'
-            : 'API 拒絕按讚 (feedback_required / spam)';
-        }
+      if (!url.includes('/api/graphql') && !url.includes('/graphql/query')) return;
+      const status = res.status();
+      const postData = res.request().postData();
+      const bodyText = status === 429 || status === 400 || status === 403 ? '' : await res.text();
+      const inspection = inspectThreadsLikeApiResponse({ url, status, bodyText, postData });
+      if (inspection.kind !== 'unrelated') {
+        activeLikeWaiter?.notify(inspection);
       }
     } catch {
       // 忽略讀取回應失敗
@@ -399,35 +390,58 @@ export async function autoLikeThreads({
             await btn.hover();
             await page.waitForTimeout(jitter(600));
 
-            lastLikeApiError = null;
-            await btn.click();
+            // 先掛好一次性事件監聽再點擊，避免極快回應在 click() 返回前漏接
+            const likeWaiter = createOneShotWaiter<ThreadsLikeApiInspection>();
+            activeLikeWaiter = likeWaiter;
+            let apiResult: ThreadsLikeApiInspection | null = null;
+            try {
+              await btn.click();
+              apiResult = await likeWaiter.wait(3000);
+            } finally {
+              activeLikeWaiter = null;
+              likeWaiter.cancel();
+            }
 
-            // 關鍵驗證：等待 1.8 秒確認按鈕是否真正維持「收回讚」，且無跳出錯誤提示
-            await page.waitForTimeout(1800);
+            let isLikedConfirmed = false;
+            let failureReason: string | undefined;
 
-            const verifyResult = await btn.evaluate(el => {
-              const bodyText = document.body ? document.body.innerText : '';
-              const hasErrorToast =
-                /發生錯誤，請再試一次|請稍後再試|我們限制了某些活動|Try Again Later|We restrict certain activity|Action Blocked/i.test(
-                  bodyText
-                );
-              const svg = el.querySelector('svg');
-              let afterLabel = 'notfound';
-              if (svg) {
-                const titleEl = svg.querySelector('title');
-                afterLabel = (
-                  (titleEl ? titleEl.textContent : null) ||
-                  svg.getAttribute('aria-label') ||
-                  ''
-                ).trim();
+            if (apiResult?.kind === 'success') {
+              // 後端 API 明確回傳按讚成功 -> 0 多餘等待、免讀 DOM 直接放行
+              isLikedConfirmed = true;
+            } else if (apiResult?.kind === 'error') {
+              // 後端 API 明確拒絕 -> 直接記錄失敗並依連續次數觸發風控保護
+              isLikedConfirmed = false;
+              failureReason = apiResult.reason;
+            } else {
+              // 超過 3 秒仍未收到可辨識的按讚 API 回應 -> 退回檢查 DOM 愛心狀態與錯誤提示作保底
+              const verifyResult = await btn.evaluate(el => {
+                const bodyText = document.body ? document.body.innerText : '';
+                const hasErrorToast =
+                  /發生錯誤，請再試一次|請稍後再試|我們限制了某些活動|Try Again Later|We restrict certain activity|Action Blocked/i.test(
+                    bodyText
+                  );
+                const svg = el.querySelector('svg');
+                let afterLabel = 'notfound';
+                if (svg) {
+                  const titleEl = svg.querySelector('title');
+                  afterLabel = (
+                    (titleEl ? titleEl.textContent : null) ||
+                    svg.getAttribute('aria-label') ||
+                    ''
+                  ).trim();
+                }
+                return { afterLabel, hasErrorToast };
+              });
+
+              isLikedConfirmed =
+                (verifyResult.afterLabel === '收回讚' || verifyResult.afterLabel === 'Unlike') &&
+                !verifyResult.hasErrorToast;
+              if (!isLikedConfirmed) {
+                failureReason = verifyResult.hasErrorToast
+                  ? '畫面出現「發生錯誤 / 限制活動」提示'
+                  : `愛心狀態被彈回 (${verifyResult.afterLabel})`;
               }
-              return { afterLabel, hasErrorToast };
-            });
-
-            const isLikedConfirmed =
-              (verifyResult.afterLabel === '收回讚' || verifyResult.afterLabel === 'Unlike') &&
-              !verifyResult.hasErrorToast &&
-              !lastLikeApiError;
+            }
 
             if (isLikedConfirmed) {
               consecutiveBlockedClicks = 0;
@@ -440,11 +454,7 @@ export async function autoLikeThreads({
               await page.waitForTimeout(humanDelayMs());
             } else {
               consecutiveBlockedClicks++;
-              const reason =
-                lastLikeApiError ||
-                (verifyResult.hasErrorToast
-                  ? '畫面出現「發生錯誤 / 限制活動」提示'
-                  : `愛心狀態被彈回 (${verifyResult.afterLabel})`);
+              const reason = failureReason || '按讚狀態未確認';
               console.warn(
                 `[${formatLogTimestamp()}] ⚠️ [Threads] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2]`
               );
