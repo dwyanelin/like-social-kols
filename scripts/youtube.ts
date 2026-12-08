@@ -141,6 +141,7 @@ export async function autoLikeYouTube({
 
   let navigationsSinceRecycle = 0;
   let consecutiveNavFailures = 0;
+  let totalSessionLikes = 0;
 
   /** 開啟乾淨新分頁並關閉舊分頁，釋放 YouTube 單一分頁累積的 Renderer 記憶體與卡住的連線佇列 */
   const recycleTab = async (reason: string): Promise<Page> => {
@@ -452,6 +453,7 @@ export async function autoLikeYouTube({
 
           if (confirmed) {
             likeCount++;
+            totalSessionLikes++;
             notLikedConsecutiveCount = 0;
           }
           await page.waitForTimeout(humanDelayMs());
@@ -475,7 +477,7 @@ export async function autoLikeYouTube({
     console.error('❌ YouTube 腳本發生錯誤:', error);
   } finally {
     await session.close();
-    console.log('✅ YouTube 任務結束');
+    console.log(`✅ YouTube 任務結束 (本次執行共成功按讚 ${totalSessionLikes} 支影片)`);
   }
 }
 
