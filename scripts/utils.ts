@@ -2,21 +2,61 @@ import { chromium, type BrowserContext, type Page } from 'playwright';
 import fs from 'fs';
 
 export const PROFILE_DIR = '.chrome-profile';
+export const YT_PROFILE_DIR = '.chrome-profile-yt';
 
 export type Platform = 'facebook' | 'youtube' | 'instagram' | 'threads';
 
-/** 檢查本機持久化 Chrome Profile（.chrome-profile/）是否存在 */
-export function hasBrowserProfile(): boolean {
-  return fs.existsSync(PROFILE_DIR);
+/** 檢查本機持久化 Chrome Profile（預設 .chrome-profile/）是否存在 */
+export function hasBrowserProfile(profileDir: string = PROFILE_DIR): boolean {
+  return fs.existsSync(profileDir);
 }
 
 /** 確保本機持久化 Chrome Profile 存在，缺失時印出明確提示並回傳 false */
-export function ensureBrowserProfile(): boolean {
-  if (!hasBrowserProfile()) {
-    console.error(`❌ 未找到瀏覽器設定檔 (${PROFILE_DIR}/)，請先執行 \`pnpm login-social\` 登入。`);
+export function ensureBrowserProfile(profileDir: string = PROFILE_DIR): boolean {
+  if (!hasBrowserProfile(profileDir)) {
+    const loginCmd = profileDir === YT_PROFILE_DIR ? 'pnpm login:yt' : 'pnpm login-social';
+    console.error(`❌ 未找到瀏覽器設定檔 (${profileDir}/)，請先執行 \`${loginCmd}\` 登入。`);
     return false;
   }
   return true;
+}
+
+const PROFILE_IN_USE_PATTERNS = [
+  /正於現有瀏覽器工作階段中開啟/,
+  /正在现有的浏览器会话中打开/,
+  /opening in existing browser session/i,
+  /processsingleton/i,
+  /profile appears to be in use/i,
+  /singletonlock/i,
+];
+
+/** 判斷 Playwright 啟動錯誤是否為 Chrome profile 正被另一個實例鎖定佔用 */
+export function isProfileInUseError(error: unknown): boolean {
+  if (!error) return false;
+  const parts: string[] = [];
+  if (typeof error === 'string') {
+    parts.push(error);
+  } else if (typeof error === 'object') {
+    const errObj = error as { message?: unknown; log?: unknown };
+    if (typeof errObj.message === 'string') parts.push(errObj.message);
+    if (Array.isArray(errObj.log)) {
+      for (const entry of errObj.log) {
+        if (typeof entry === 'string') parts.push(entry);
+      }
+    }
+  }
+  const combined = parts.join('\n');
+  return PROFILE_IN_USE_PATTERNS.some(pattern => pattern.test(combined));
+}
+
+export class ProfileLockedError extends Error {
+  readonly profileDir: string;
+
+  constructor(profileDir: string) {
+    super(`⚠️ ${profileDir}/ 正被另一個任務使用中，請等它結束後再重試。`);
+    this.name = 'ProfileLockedError';
+    this.profileDir = profileDir;
+  }
 }
 
 interface Cookie {
@@ -93,21 +133,29 @@ export interface BrowserSession {
 }
 
 /**
- * 建立持久化 Chrome Profile Session（.chrome-profile/）：
- * 保留完整快取、IndexedDB 與裝置指紋，大幅延長 Meta 登入壽命，
+ * 建立持久化 Chrome Profile Session（Meta 預設 `.chrome-profile/`；YouTube 可指定 `.chrome-profile-yt/`）：
+ * 保留完整快取、IndexedDB 與裝置指紋，大幅延長登入壽命，
  * 且與使用者日常 Chrome 完全隔離互不干擾。
  */
-export async function createSession(): Promise<BrowserSession> {
+export async function createSession(profileDir: string = PROFILE_DIR): Promise<BrowserSession> {
   const channel = process.env.BROWSER_CHANNEL || 'chrome';
-  const context = await chromium.launchPersistentContext(PROFILE_DIR, {
-    headless: process.env.HEADLESS === 'true',
-    channel,
-    chromiumSandbox: process.platform !== 'linux',
-    args: getChromeArgs(),
-    locale: 'zh-TW',
-    timezoneId: 'Asia/Taipei',
-    viewport: { width: 1280, height: 900 },
-  });
+  let context: BrowserContext;
+  try {
+    context = await chromium.launchPersistentContext(profileDir, {
+      headless: process.env.HEADLESS === 'true',
+      channel,
+      chromiumSandbox: process.platform !== 'linux',
+      args: getChromeArgs(),
+      locale: 'zh-TW',
+      timezoneId: 'Asia/Taipei',
+      viewport: { width: 1280, height: 900 },
+    });
+  } catch (err) {
+    if (isProfileInUseError(err)) {
+      throw new ProfileLockedError(profileDir);
+    }
+    throw err;
+  }
   await context.addInitScript(PAGE_INIT_SCRIPT);
   const page = context.pages()[0] ?? await context.newPage();
   return {
@@ -115,6 +163,25 @@ export async function createSession(): Promise<BrowserSession> {
     page,
     close: () => context.close(),
   };
+}
+
+/**
+ * 安全建立持久化瀏覽器 Session：若目標 profile 正被另一個任務鎖定佔用，
+ * 直接印出友善提示、設定 process.exitCode = 1 並回傳 null，不噴出一整串 Playwright stack trace。
+ */
+export async function openSessionSafely(
+  profileDir: string = PROFILE_DIR
+): Promise<BrowserSession | null> {
+  try {
+    return await createSession(profileDir);
+  } catch (err) {
+    if (err instanceof ProfileLockedError) {
+      console.error(err.message);
+      process.exitCode = 1;
+      return null;
+    }
+    throw err;
+  }
 }
 
 /** 從環境變數解析 URL 陣列 */

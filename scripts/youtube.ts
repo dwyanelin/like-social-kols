@@ -1,6 +1,7 @@
 import {
-  createSession,
+  openSessionSafely,
   ensureBrowserProfile,
+  YT_PROFILE_DIR,
   getContextPlatformSessions,
   parseUrls,
   parseStartIndexArg,
@@ -96,7 +97,8 @@ export async function autoLikeYouTube({
     `🤖 啟動 YouTube 自動按讚，共 ${urls.length} 個目標${startNote} (每頻道最多 ${maxVideos} 支，無一般影片時自動轉按 Shorts)...`
   );
 
-  const session = await createSession();
+  const session = await openSessionSafely(YT_PROFILE_DIR);
+  if (!session) return;
   const { context, page } = session;
 
   try {
@@ -104,7 +106,7 @@ export async function autoLikeYouTube({
     const initialSessions = await getContextPlatformSessions(context);
     if (!initialSessions.youtube) {
       console.error('🚫 [YT] 偵測到瀏覽器缺少有效的 YouTube 登入 Cookie（SAPISID / __Secure-3PAPISID），中止 YouTube 任務。');
-      console.error('   請在本機執行 `pnpm login-social` 重新登入。');
+      console.error('   請在本機執行 `pnpm login:yt` 重新登入。');
       process.exitCode = 1;
       return;
     }
@@ -129,7 +131,7 @@ export async function autoLikeYouTube({
       });
       if (signedOut) {
         console.error('🚫 [YT] 偵測到未登入狀態！YouTube session 已失效，中止 YouTube 任務。');
-        console.error('   請在本機執行 `pnpm login-social` 重新登入。');
+        console.error('   請在本機執行 `pnpm login:yt` 重新登入。');
         process.exitCode = 1;
         break;
       }
@@ -259,7 +261,7 @@ if (require.main === module) {
     console.error(`❌ ${(e as Error).message}`);
     process.exit(1);
   }
-  if (!ensureBrowserProfile()) {
+  if (!ensureBrowserProfile(YT_PROFILE_DIR)) {
     process.exit(1);
   }
   autoLikeYouTube({ urls: parseUrls('YT_TARGET_URLS'), startIndex });
