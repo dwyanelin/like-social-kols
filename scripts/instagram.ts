@@ -14,6 +14,7 @@ import {
   gotoWithRetry,
   waitForPageSignals,
   classifyPageAuthState,
+  isUnavailableProfilePage,
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
   createOneShotWaiter,
@@ -223,6 +224,22 @@ export async function autoLikeInstagram({
         // 已確認登入有效後，再等待個人頁貼文格狀縮圖載入
         await page.waitForSelector('a[href*="/p/"], a[href*="/reel/"]', { timeout: 6000 }).catch(() => null);
         await page.waitForTimeout(1200);
+
+        const hasPosts = (await page.$('a[href*="/p/"], a[href*="/reel/"]')) !== null;
+        if (!hasPosts) {
+          const bodyText = await page.evaluate(() => document.body?.innerText || '');
+          if (isUnavailableProfilePage({ bodyText, hasContent: false })) {
+            console.warn(
+              `[${formatLogTimestamp()}] ⚠️ [IG] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
+            );
+            if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
+              recordDailyPlatformProgress('instagram', urls.length, urls.length, {
+                completedAll: true,
+              });
+            }
+            continue;
+          }
+        }
 
       const seenHrefs = new Set<string>();
       let clickCount = 0;

@@ -14,6 +14,7 @@ import {
   gotoWithRetry,
   waitForPageSignals,
   classifyPageAuthState,
+  isUnavailableProfilePage,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
@@ -61,6 +62,15 @@ const LIKE_BUTTON_SELECTOR = [
   'div[role="button"][aria-label*="表示讚"]:not([data-checked="true"])',
   'div[aria-label="讚"][role="button"]:not([data-checked="true"])',
   'div[aria-label="Like"][role="button"]:not([data-checked="true"])',
+].join(', ');
+
+// 只要粉專／個人頁有任何真實貼文（含已按讚的貼文或 article 容器），即代表頁面正常存活，絕不誤判為無法查看
+const FB_ANY_POST_CONTENT_SELECTOR = [
+  LIKE_BUTTON_SELECTOR,
+  'div[role="button"][aria-label*="移除讚"]',
+  'div[aria-label="收回讚"][role="button"]',
+  'div[aria-label="Unlike"][role="button"]',
+  'div[role="article"]',
 ].join(', ');
 
 export async function autoLikeFacebook({
@@ -224,6 +234,22 @@ export async function autoLikeFacebook({
 
         await page.waitForSelector(LIKE_BUTTON_SELECTOR, { timeout: 2500 }).catch(() => null);
         await page.waitForTimeout(800);
+
+        const hasAnyPostContent = (await page.$(FB_ANY_POST_CONTENT_SELECTOR)) !== null;
+        if (!hasAnyPostContent) {
+          const bodyText = await page.evaluate(() => document.body?.innerText || '');
+          if (isUnavailableProfilePage({ bodyText, hasContent: false })) {
+            console.warn(
+              `[${formatLogTimestamp()}] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
+            );
+            if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
+              recordDailyPlatformProgress('facebook', urls.length, urls.length, {
+                completedAll: true,
+              });
+            }
+            continue;
+          }
+        }
 
       let clickCount = 0;
       let validPostLikeCount = 0;
