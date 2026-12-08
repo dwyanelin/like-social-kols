@@ -265,6 +265,8 @@ export interface GotoRetryOptions {
   timeoutMs?: number;
   retries?: number;
   retryDelayMs?: number;
+  /** 發生逾時重試前可執行的恢復動作（例如換新分頁）；若回傳新 Page 則改用新 Page 重試 */
+  onRetry?: () => Promise<Pick<Page, 'goto'> | void>;
 }
 
 /**
@@ -297,12 +299,13 @@ export async function gotoWithRetry(
   url: string,
   options: GotoRetryOptions = {}
 ): Promise<void> {
-  const { timeoutMs = 25000, retries = 1, retryDelayMs = 3000 } = options;
+  const { timeoutMs = 25000, retries = 1, retryDelayMs = 3000, onRetry } = options;
+  let activePage = page;
   let lastError: unknown;
 
   for (let attempt = 0; attempt <= retries; attempt++) {
     try {
-      await page.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
+      await activePage.goto(url, { waitUntil: 'domcontentloaded', timeout: timeoutMs });
       return;
     } catch (err) {
       lastError = err;
@@ -313,6 +316,10 @@ export async function gotoWithRetry(
         `[${formatLogTimestamp()}] 🔄 導覽逾時或網路瞬斷，${Math.round(retryDelayMs / 1000)} 秒後重試 (${attempt + 1}/${retries}): ${url}`
       );
       await sleep(retryDelayMs);
+      if (onRetry) {
+        const nextPage = await onRetry();
+        if (nextPage) activePage = nextPage;
+      }
     }
   }
 
@@ -565,6 +572,26 @@ export function isUnavailableProfilePage(params: {
 
 /** 嚴格只匹配 YouTube 網頁版「按讚」API（排除 removelike 與 dislike） */
 export const YOUTUBE_LIKE_API_URL_RE = /\/youtubei\/v1\/like\/like(?:\?|$)/;
+
+/** 嚴格只匹配 YouTube 影音串流封包（googlevideo.com/videoplayback），不影響頁面 HTML/JS 與按讚 API */
+export const YOUTUBE_MEDIA_STREAM_URL_RE =
+  /^https?:\/\/[^/]*\.googlevideo\.com\/videoplayback(?:\?|$)/i;
+
+/** 判斷是否為可安全攔截的 YouTube 背景影音串流請求，減少記憶體累積與導頁逾時 */
+export function isYouTubeMediaStreamUrl(url: string): boolean {
+  return YOUTUBE_MEDIA_STREAM_URL_RE.test(url);
+}
+
+/** YouTube 瀏覽器模式每累計導頁幾次就自動換新分頁以釋放 Chromium Renderer 記憶體 */
+export const YT_TAB_RECYCLE_INTERVAL = 20;
+
+/** 判斷是否達到應自動換新分頁的導頁門檻 */
+export function shouldRecycleYouTubeTab(
+  navigationsSinceRecycle: number,
+  interval: number = YT_TAB_RECYCLE_INTERVAL
+): boolean {
+  return interval > 0 && navigationsSinceRecycle >= interval;
+}
 
 export interface YouTubeLikeApiInspection {
   kind: 'success' | 'error' | 'unrelated';
