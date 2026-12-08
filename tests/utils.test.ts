@@ -41,6 +41,9 @@ import {
   isUnavailableProfilePage,
   inspectYouTubeLikeApiResponse,
   evaluateYouTubeLikeOutcome,
+  isYouTubeMediaStreamUrl,
+  shouldRecycleYouTubeTab,
+  YT_TAB_RECYCLE_INTERVAL,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -856,6 +859,54 @@ describe('scripts/utils', () => {
       expect(outcomeNull.confirmed).toBe(false);
       expect(outcomeNull.shouldRetry).toBe(true);
       expect(outcomeNull.reason).toContain('aria-pressed=null');
+    });
+  });
+
+  describe('gotoWithRetry onRetry page swap & YouTube stream/tab helpers', () => {
+    it('switches to the new page returned by onRetry when first attempt times out', async () => {
+      vi.spyOn(console, 'warn').mockImplementation(() => {});
+      const stuckPage = {
+        goto: vi.fn().mockRejectedValue(Object.assign(new Error('Timeout 25000ms exceeded'), { name: 'TimeoutError' })),
+      };
+      const freshPage = {
+        goto: vi.fn().mockResolvedValue(null),
+      };
+      const onRetry = vi.fn().mockResolvedValue(freshPage);
+
+      await gotoWithRetry(stuckPage, 'https://www.youtube.com/watch?v=abc', {
+        timeoutMs: 1000,
+        retries: 1,
+        retryDelayMs: 0,
+        onRetry,
+      });
+
+      expect(stuckPage.goto).toHaveBeenCalledTimes(1);
+      expect(onRetry).toHaveBeenCalledTimes(1);
+      expect(freshPage.goto).toHaveBeenCalledTimes(1);
+      expect(freshPage.goto).toHaveBeenCalledWith('https://www.youtube.com/watch?v=abc', {
+        waitUntil: 'domcontentloaded',
+        timeout: 1000,
+      });
+    });
+
+    it('matches only googlevideo.com/videoplayback media stream URLs', () => {
+      expect(
+        isYouTubeMediaStreamUrl('https://rr3---sn-ipoxu-un5s.googlevideo.com/videoplayback?expire=123&itag=248')
+      ).toBe(true);
+      expect(isYouTubeMediaStreamUrl('https://r1.googlevideo.com/videoplayback')).toBe(true);
+      expect(isYouTubeMediaStreamUrl('https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false')).toBe(false);
+      expect(isYouTubeMediaStreamUrl('https://www.youtube.com/watch?v=abc')).toBe(false);
+      expect(isYouTubeMediaStreamUrl('https://i.ytimg.com/vi/abc/hqdefault.jpg')).toBe(false);
+    });
+
+    it('recycles YouTube tab once navigation count reaches interval', () => {
+      expect(YT_TAB_RECYCLE_INTERVAL).toBe(20);
+      expect(shouldRecycleYouTubeTab(0)).toBe(false);
+      expect(shouldRecycleYouTubeTab(19)).toBe(false);
+      expect(shouldRecycleYouTubeTab(20)).toBe(true);
+      expect(shouldRecycleYouTubeTab(25)).toBe(true);
+      expect(shouldRecycleYouTubeTab(5, 5)).toBe(true);
+      expect(shouldRecycleYouTubeTab(5, 0)).toBe(false);
     });
   });
 });
