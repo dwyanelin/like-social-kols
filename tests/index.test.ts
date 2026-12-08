@@ -108,14 +108,20 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/kol1'],
       maxScrolls: 30,
-      maxClicks: 250,
-      maxSessionClicks: 250,
+      maxClicks: 120,
+      maxSessionClicks: 300,
     });
     expect(autoLikeInstagramMock).toHaveBeenCalledWith({
       urls: ['https://ig.com/kol2'],
       maxScrolls: 30,
-      maxClicks: 200,
-      maxSessionClicks: 200,
+      maxClicks: 120,
+      maxSessionClicks: 300,
+    });
+    expect(autoLikeThreadsMock).toHaveBeenCalledWith({
+      urls: ['https://threads.com/@kol3'],
+      maxScrolls: 30,
+      maxClicks: 120,
+      maxSessionClicks: 300,
     });
     expect(autoLikeYouTubeMock).not.toHaveBeenCalled();
     expect(process.exitCode).toBeUndefined();
@@ -227,16 +233,16 @@ describe('index.ts main orchestration', () => {
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/1', 'https://fb.com/2'],
       maxScrolls: 30,
-      maxClicks: 250,
-      maxSessionClicks: 250,
+      maxClicks: 120,
+      maxSessionClicks: 300,
       startIndex: 2,
     });
     expect(autoLikeInstagramMock).not.toHaveBeenCalled();
     expect(autoLikeThreadsMock).toHaveBeenCalledWith({
       urls: ['https://threads.com/1', 'https://threads.com/2'],
       maxScrolls: 30,
-      maxClicks: 250,
-      maxSessionClicks: 250,
+      maxClicks: 120,
+      maxSessionClicks: 300,
       startIndex: 2,
     });
   });
