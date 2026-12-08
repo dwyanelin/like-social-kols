@@ -36,6 +36,8 @@ import {
   waitForPageSignals,
   classifyPageAuthState,
   inspectInstagramLikeApiResponse,
+  inspectFacebookLikeApiResponse,
+  inspectThreadsLikeApiResponse,
   evaluateInstagramLikeOutcome,
   createOneShotWaiter,
   isUnavailableProfilePage,
@@ -862,7 +864,7 @@ describe('scripts/utils', () => {
     });
   });
 
-  describe('gotoWithRetry onRetry page swap & YouTube stream/tab helpers', () => {
+  describe('gotoWithRetry onRetry page swap & YouTube tab recycle helper', () => {
     it('switches to the new page returned by onRetry when first attempt times out', async () => {
       vi.spyOn(console, 'warn').mockImplementation(() => {});
       const stuckPage = {
@@ -907,6 +909,200 @@ describe('scripts/utils', () => {
       expect(shouldRecycleYouTubeTab(25)).toBe(true);
       expect(shouldRecycleYouTubeTab(5, 5)).toBe(true);
       expect(shouldRecycleYouTubeTab(5, 0)).toBe(false);
+    });
+  });
+
+  describe('inspectFacebookLikeApiResponse', () => {
+    it('ignores non-graphql URLs and unrelated GraphQL queries', () => {
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/ajax/bz',
+          status: 200,
+          bodyText: '{}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=CometNotificationsDropdownQuery',
+          bodyText: '{"data":{"viewer":{}}}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 400,
+          postData: 'fb_api_req_friendly_name=CometNotificationsDropdownQuery',
+          bodyText: '',
+        })
+      ).toEqual({ kind: 'unrelated' });
+    });
+
+    it('detects Facebook GraphQL like success via feedback_react or friendly name', () => {
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=CometUFIFeedbackReactMutation',
+          bodyText: '{"data":{"feedback_react":{"feedback":{"id":"1"}}}}',
+        })
+      ).toEqual({ kind: 'success' });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=CometUFIFeedbackReactMutation',
+          bodyText: '{"data":{"renamed_react_field":{"ok":true}}}',
+        })
+      ).toEqual({ kind: 'success' });
+    });
+
+    it('detects Facebook rate limit, HTTP errors, null feedback_react, and GraphQL errors', () => {
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 429,
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 429' });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 403,
+          postData: 'fb_api_req_friendly_name=CometUFIFeedbackReactMutation',
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 403' });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=CometUFIFeedbackReactMutation',
+          bodyText: '{"errors":[{"code":368,"sentry_block_data":{}}]}',
+        })
+      ).toEqual({
+        kind: 'error',
+        reason: 'Facebook GraphQL 暫時封鎖操作 (sentry_block_data)',
+      });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          bodyText: '{"data":{"feedback_react":null}}',
+        })
+      ).toEqual({
+        kind: 'error',
+        reason: 'Facebook GraphQL 按讚回應為 null (feedback_react: null)',
+      });
+
+      expect(
+        inspectFacebookLikeApiResponse({
+          url: 'https://www.facebook.com/api/graphql/',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=CometUFIFeedbackReactMutation',
+          bodyText: '{"data":{},"errors":[{"message":"blocked"}]}',
+        })
+      ).toEqual({
+        kind: 'error',
+        reason: 'Facebook GraphQL 回傳錯誤 (errors)',
+      });
+    });
+  });
+
+  describe('inspectThreadsLikeApiResponse', () => {
+    it('ignores non-graphql URLs, unlike mutations, and unrelated GraphQL queries', () => {
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/api/v1/feed',
+          status: 200,
+          bodyText: '{}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=useBarcelonaUnlikeMutation',
+          bodyText: '{"data":{"xdt_mark_post_unlike":{}}}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=BarcelonaProfileThreadsTabQuery',
+          bodyText: '{"data":{"mediaData":{}}}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+    });
+
+    it('detects Threads GraphQL like success via response key or friendly name', () => {
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=useBarcelonaLikeMutation',
+          bodyText: '{"data":{"xdt_mark_post_like":{"__typename":"XDTTextAppLikeResponse"}}}',
+        })
+      ).toEqual({ kind: 'success' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/api/graphql',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=useBarcelonaLikeMutation',
+          bodyText: '{"data":{"renamed_like":{"ok":true}}}',
+        })
+      ).toEqual({ kind: 'success' });
+    });
+
+    it('detects Threads HTTP errors, 5004002 rate limit, feedback_required, and GraphQL errors', () => {
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 429,
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 429' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 400,
+          postData: 'fb_api_req_friendly_name=useBarcelonaLikeMutation',
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 400' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          bodyText: '{"data":{"xdt_mark_post_like":null},"errors":[{"code":5004002}]}',
+        })
+      ).toEqual({ kind: 'error', reason: 'GraphQL 5004002 (頻率限制)' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          bodyText: '{"data":{"xig_media_like":null},"feedback_required":true}',
+        })
+      ).toEqual({ kind: 'error', reason: 'API 拒絕按讚 (feedback_required / spam)' });
+
+      expect(
+        inspectThreadsLikeApiResponse({
+          url: 'https://www.threads.com/graphql/query',
+          status: 200,
+          postData: 'fb_api_req_friendly_name=useBarcelonaLikeMutation',
+          bodyText: '{"data":{},"errors":[{"message":"failed"}]}',
+        })
+      ).toEqual({ kind: 'error', reason: 'Threads GraphQL 回傳錯誤 (errors)' });
     });
   });
 });
