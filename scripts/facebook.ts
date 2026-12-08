@@ -261,7 +261,7 @@ export async function autoLikeFacebook({
           break;
         }
 
-        console.log(`\n⬇️ [FB] 進行第 ${scroll + 1} 次頁面掃描與捲動...`);
+        console.log(`\n🔍 [FB] 進行第 ${scroll + 1} 次頁面掃描...`);
         let likesThisScroll = 0;
 
         const likeButtons = await page.$$(LIKE_BUTTON_SELECTOR);
@@ -363,12 +363,15 @@ export async function autoLikeFacebook({
         }
 
         if (consecutiveZeroLikes >= 3) {
-          console.log('ℹ️ [FB] 連續 3 次捲動都沒有按到任何一個讚，判斷近期貼文皆已按過，提早結束...');
+          console.log('ℹ️ [FB] 連續 3 次掃描都沒有按到任何一個讚，判斷近期貼文皆已按過，提早結束...');
           break;
         }
 
-        await page.evaluate(dist => window.scrollBy(0, dist), jitter(1000));
-        await page.waitForTimeout(jitter(2500));
+        if (scroll < maxScrolls - 1) {
+          console.log(`⬇️ [FB] 往下捲動載入更多貼文 (第 ${scroll + 1} 次捲動)...`);
+          await page.evaluate(dist => window.scrollBy(0, dist), jitter(1000));
+          await page.waitForTimeout(jitter(2500));
+        }
       }
 
       console.log(`\n📊 [FB] 總結本次目標執行:`);
@@ -378,7 +381,7 @@ export async function autoLikeFacebook({
 
       if (clickCount === 0 && !rateLimitedAbort) {
         console.log(
-          `ℹ️ [FB] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或選擇器失效。`
+          `ℹ️ [FB] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次掃描範圍內的貼文都已經按過或選擇器失效。`
         );
       }
 
