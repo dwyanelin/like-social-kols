@@ -562,3 +562,89 @@ export function isUnavailableProfilePage(params: {
   if (params.hasContent) return false;
   return UNAVAILABLE_PAGE_TEXT_RE.test(params.bodyText);
 }
+
+/** 嚴格只匹配 YouTube 網頁版「按讚」API（排除 removelike 與 dislike） */
+export const YOUTUBE_LIKE_API_URL_RE = /\/youtubei\/v1\/like\/like(?:\?|$)/;
+
+export interface YouTubeLikeApiInspection {
+  kind: 'success' | 'error' | 'unrelated';
+  reason?: string;
+}
+
+/**
+ * 檢查 YouTube 網頁版按讚 API (`POST /youtubei/v1/like/like`) 的回應結果。
+ */
+export function inspectYouTubeLikeApiResponse(params: {
+  url: string;
+  status: number;
+  bodyText?: string;
+}): YouTubeLikeApiInspection {
+  const { url, status, bodyText = '' } = params;
+  if (!YOUTUBE_LIKE_API_URL_RE.test(url)) {
+    return { kind: 'unrelated' };
+  }
+  if (status < 200 || status >= 300) {
+    return { kind: 'error', reason: `HTTP ${status}` };
+  }
+
+  const trimmed = bodyText.trim();
+  if (trimmed.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(trimmed) as { error?: { message?: string; status?: string; code?: number } };
+      if (parsed.error) {
+        const detail = parsed.error.message || parsed.error.status || String(parsed.error.code || 'API error');
+        return { kind: 'error', reason: detail };
+      }
+    } catch {
+      // 非標準 JSON 時依 HTTP 2xx 視為成功
+    }
+  }
+
+  return { kind: 'success' };
+}
+
+export interface YouTubeLikeOutcome {
+  confirmed: boolean;
+  shouldRetry: boolean;
+  reason?: string;
+}
+
+/**
+ * 綜合 YouTube 後端 `like/like` API 回應與點擊後按鈕 `aria-pressed` 狀態，判定按讚是否真正生效：
+ * - 後端明確回錯誤 → 判定失敗且不盲目重試
+ * - 後端明確回成功 → 確認按讚成功
+ * - 未攔截到 API 回應但 UI 已為 `aria-pressed="true"` → 視為成功且絕不重試（避免誤按成收回讚）
+ * - 未攔截到 API 回應且 UI 仍非 `"true"` → 判定點擊空包彈（例如尚未 hydration 或版面位移），允許重試
+ */
+export function evaluateYouTubeLikeOutcome(params: {
+  apiResult: YouTubeLikeApiInspection | null;
+  afterPressed: string | null;
+}): YouTubeLikeOutcome {
+  const { apiResult, afterPressed } = params;
+
+  if (apiResult?.kind === 'error') {
+    return {
+      confirmed: false,
+      shouldRetry: false,
+      reason: `後端拒絕按讚 (${apiResult.reason || 'unknown'})`,
+    };
+  }
+
+  if (apiResult?.kind === 'success') {
+    return { confirmed: true, shouldRetry: false };
+  }
+
+  if (afterPressed === 'true') {
+    return {
+      confirmed: true,
+      shouldRetry: false,
+      reason: 'UI 已顯示按讚（未攔截到 API 回應）',
+    };
+  }
+
+  return {
+    confirmed: false,
+    shouldRetry: true,
+    reason: `點擊未生效（未收到 API 回應且 aria-pressed=${afterPressed ?? 'null'}）`,
+  };
+}
