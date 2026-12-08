@@ -1,6 +1,7 @@
 import {
-  createSession,
+  openSessionSafely,
   ensureBrowserProfile,
+  PROFILE_DIR,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
@@ -100,7 +101,8 @@ export async function autoLikeFacebook({
     `🤖 啟動 Facebook 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${maxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
-  const session = await createSession();
+  const session = await openSessionSafely(PROFILE_DIR);
+  if (!session) return;
   const { context, page } = session;
 
   // 監聽 Facebook 後端 GraphQL 回應是否包含風控攔截 (sentry_block_data / 1404078 / 368)

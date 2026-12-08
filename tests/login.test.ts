@@ -3,6 +3,8 @@ import path from 'path';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   LOGIN_STEPS,
+  selectLoginSteps,
+  groupStepsByProfile,
   getChromeCandidatePaths,
   resolveChromeExecutable,
   buildNativeChromeArgs,
@@ -10,6 +12,7 @@ import {
   isLoginWallUrl,
   terminateChildProcess,
 } from '../scripts/login';
+import { PROFILE_DIR, YT_PROFILE_DIR } from '../scripts/utils';
 
 describe('scripts/login helpers', () => {
   afterEach(() => {
@@ -17,17 +20,43 @@ describe('scripts/login helpers', () => {
   });
 
   describe('LOGIN_STEPS', () => {
-    it('marks only YouTube (Google) to use native Chrome and checks Google auth cookies', () => {
+    it('isolates YouTube in .chrome-profile-yt with native browser and keeps Meta in .chrome-profile', () => {
       const ytStep = LOGIN_STEPS.find(s => s.name === 'YouTube (Google)');
       expect(ytStep).toBeDefined();
+      expect(ytStep?.profileDir).toBe(YT_PROFILE_DIR);
       expect(ytStep?.useNativeBrowser).toBe(true);
       expect(ytStep?.cookie.names).toEqual(['SAPISID', '__Secure-3PAPISID']);
 
       const metaSteps = LOGIN_STEPS.filter(s => s.name !== 'YouTube (Google)');
       expect(metaSteps.length).toBe(3);
       for (const step of metaSteps) {
+        expect(step.profileDir).toBe(PROFILE_DIR);
         expect(step.useNativeBrowser).toBeFalsy();
       }
+    });
+  });
+
+  describe('selectLoginSteps & groupStepsByProfile', () => {
+    it('selects all steps by default and groups them into Meta (.chrome-profile) and YT (.chrome-profile-yt)', () => {
+      const steps = selectLoginSteps([]);
+      expect(steps.map(s => s.id)).toEqual(['facebook', 'instagram', 'threads', 'youtube']);
+
+      const groups = groupStepsByProfile(steps);
+      expect(groups.map(g => ({ dir: g.profileDir, ids: g.steps.map(s => s.id) }))).toEqual([
+        { dir: PROFILE_DIR, ids: ['facebook', 'instagram', 'threads'] },
+        { dir: YT_PROFILE_DIR, ids: ['youtube'] },
+      ]);
+    });
+
+    it('filters by yt / meta / individual platform aliases', () => {
+      expect(selectLoginSteps(['yt']).map(s => s.id)).toEqual(['youtube']);
+      expect(selectLoginSteps(['YOUTUBE']).map(s => s.id)).toEqual(['youtube']);
+      expect(selectLoginSteps(['meta']).map(s => s.id)).toEqual(['facebook', 'instagram', 'threads']);
+      expect(selectLoginSteps(['ig', 'fb']).map(s => s.id)).toEqual(['facebook', 'instagram']);
+    });
+
+    it('throws helpful error on unsupported target argument', () => {
+      expect(() => selectLoginSteps(['tiktok'])).toThrow(/不支援的登入目標/);
     });
   });
 

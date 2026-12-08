@@ -1,6 +1,7 @@
 import {
-  createSession,
+  openSessionSafely,
   ensureBrowserProfile,
+  PROFILE_DIR,
   parseUrls,
   parseStartIndexArg,
   resolveStartOffset,
@@ -89,7 +90,8 @@ export async function autoLikeInstagram({
     `🤖 啟動 Instagram 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${effectiveMaxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
-  const session = await createSession();
+  const session = await openSessionSafely(PROFILE_DIR);
+  if (!session) return;
   const { context, page } = session;
 
   // 純事件驅動監聽 Instagram 後端 GraphQL / REST 按讚回應：一收到成功或失敗即 0ms 喚醒，不再輪詢
