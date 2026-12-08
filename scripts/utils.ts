@@ -222,11 +222,11 @@ export function resolveStartOffset(total: number, startIndex: number = 1): numbe
 
 /**
  * 每次按讚之間的「擬人化」隨機間隔（毫秒）。
- * 預設為 2~5 秒，可透過環境變數 DELAY_MIN_MS / DELAY_MAX_MS 調整。
+ * 預設為 2~4 秒，可透過環境變數 DELAY_MIN_MS / DELAY_MAX_MS 調整。
  */
 export function humanDelayMs(): number {
   const min = parseInt(process.env.DELAY_MIN_MS || '', 10) || 2000;
-  const max = parseInt(process.env.DELAY_MAX_MS || '', 10) || 5000;
+  const max = parseInt(process.env.DELAY_MAX_MS || '', 10) || 4000;
   const lo = Math.min(min, max);
   const hi = Math.max(min, max);
   return lo + Math.floor(Math.random() * (hi - lo + 1));
