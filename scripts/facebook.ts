@@ -16,6 +16,10 @@ import {
   waitForPageSignals,
   classifyPageAuthState,
   isUnavailableProfilePage,
+  inspectFacebookLikeApiResponse,
+  createOneShotWaiter,
+  type FacebookLikeApiInspection,
+  type OneShotWaiter,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
@@ -105,25 +109,19 @@ export async function autoLikeFacebook({
   if (!session) return;
   const { context, page } = session;
 
-  // 監聽 Facebook 後端 GraphQL 回應是否包含風控攔截 (sentry_block_data / 1404078 / 368)
-  let lastLikeApiError: string | null = null;
+  // 純事件驅動監聽 Facebook 後端 GraphQL 按讚回應：一收到成功或風控攔截即 0ms 喚醒，不再固定盲等 1.8 秒
+  let activeLikeWaiter: OneShotWaiter<FacebookLikeApiInspection> | null = null;
   page.on('response', async res => {
     try {
+      if (!activeLikeWaiter || res.request().method() !== 'POST') return;
       const url = res.url();
-      if (res.request().method() === 'POST' && url.includes('/api/graphql')) {
-        const status = res.status();
-        if (status === 429 || status === 400 || status === 403) {
-          lastLikeApiError = `HTTP ${status}`;
-          return;
-        }
-        const text = await res.text();
-        if (
-          text.includes('"sentry_block_data"') ||
-          text.includes('1404078') ||
-          text.includes('"code":368')
-        ) {
-          lastLikeApiError = 'Facebook GraphQL 暫時封鎖操作 (sentry_block_data)';
-        }
+      if (!url.includes('/api/graphql')) return;
+      const status = res.status();
+      const postData = res.request().postData();
+      const bodyText = status === 429 || status === 400 || status === 403 ? '' : await res.text();
+      const inspection = inspectFacebookLikeApiResponse({ url, status, bodyText, postData });
+      if (inspection.kind !== 'unrelated') {
+        activeLikeWaiter?.notify(inspection);
       }
     } catch {
       // 忽略讀取回應失敗
@@ -290,32 +288,55 @@ export async function autoLikeFacebook({
             await btn.hover();
             await page.waitForTimeout(jitter(600));
 
-            lastLikeApiError = null;
-            await btn.click();
+            // 先掛好一次性事件監聽再點擊，避免極快回應在 click() 返回前漏接
+            const likeWaiter = createOneShotWaiter<FacebookLikeApiInspection>();
+            activeLikeWaiter = likeWaiter;
+            let apiResult: FacebookLikeApiInspection | null = null;
+            try {
+              await btn.click();
+              apiResult = await likeWaiter.wait(3000);
+            } finally {
+              activeLikeWaiter = null;
+              likeWaiter.cancel();
+            }
 
-            // 關鍵驗證：等待 1.8 秒確認按鈕狀態是否已變更為「移除讚 / 收回讚」，且無跳出限制對話框
-            await page.waitForTimeout(1800);
+            let isLikedConfirmed = false;
+            let failureReason: string | undefined;
 
-            const verifyResult = await btn.evaluate(el => {
-              const afterLabel = el.getAttribute('aria-label') || '';
-              const dialogs = Array.from(
-                document.querySelectorAll('div[role="dialog"], div[role="alert"]')
-              ).map(d => d.textContent || '');
-              const hasErrorDialog = dialogs.some(t =>
-                /系統暫時封鎖|我們限制了某些活動|請稍後再試|發生錯誤|Temporarily Blocked|We restrict certain activity|Try Again Later/i.test(
-                  t
-                )
-              );
-              return { afterLabel, hasErrorDialog };
-            });
+            if (apiResult?.kind === 'success') {
+              // 後端 API 明確回傳按讚成功 -> 0 多餘等待、免讀 DOM 直接放行
+              isLikedConfirmed = true;
+            } else if (apiResult?.kind === 'error') {
+              // 後端 API 明確拒絕 -> 直接記錄失敗並依連續次數觸發風控保護
+              isLikedConfirmed = false;
+              failureReason = apiResult.reason;
+            } else {
+              // 超過 3 秒仍未收到可辨識的按讚 API 回應 -> 退回檢查 DOM 按鈕狀態與錯誤對話框作保底
+              const verifyResult = await btn.evaluate(el => {
+                const afterLabel = el.getAttribute('aria-label') || '';
+                const dialogs = Array.from(
+                  document.querySelectorAll('div[role="dialog"], div[role="alert"]')
+                ).map(d => d.textContent || '');
+                const hasErrorDialog = dialogs.some(t =>
+                  /系統暫時封鎖|我們限制了某些活動|請稍後再試|發生錯誤|Temporarily Blocked|We restrict certain activity|Try Again Later/i.test(
+                    t
+                  )
+                );
+                return { afterLabel, hasErrorDialog };
+              });
 
-            const isStillUnliked =
-              verifyResult.afterLabel === '讚' ||
-              verifyResult.afterLabel === 'Like' ||
-              verifyResult.afterLabel.includes('表示讚');
+              const isStillUnliked =
+                verifyResult.afterLabel === '讚' ||
+                verifyResult.afterLabel === 'Like' ||
+                verifyResult.afterLabel.includes('表示讚');
 
-            const isLikedConfirmed =
-              !isStillUnliked && !verifyResult.hasErrorDialog && !lastLikeApiError;
+              isLikedConfirmed = !isStillUnliked && !verifyResult.hasErrorDialog;
+              if (!isLikedConfirmed) {
+                failureReason = verifyResult.hasErrorDialog
+                  ? '畫面出現「系統暫時封鎖 / 限制活動」提示'
+                  : `按讚狀態未變更 (${verifyResult.afterLabel})`;
+              }
+            }
 
             if (isLikedConfirmed) {
               consecutiveBlockedClicks = 0;
@@ -328,11 +349,7 @@ export async function autoLikeFacebook({
               await page.waitForTimeout(humanDelayMs());
             } else {
               consecutiveBlockedClicks++;
-              const reason =
-                lastLikeApiError ||
-                (verifyResult.hasErrorDialog
-                  ? '畫面出現「系統暫時封鎖 / 限制活動」提示'
-                  : `按讚狀態未變更 (${verifyResult.afterLabel})`);
+              const reason = failureReason || '按讚狀態未確認';
               console.warn(
                 `[${formatLogTimestamp()}] ⚠️ [FB] 按讚未生效！原因: ${reason} [連續被拒 ${consecutiveBlockedClicks}/2]`
               );

@@ -666,3 +666,141 @@ export function evaluateYouTubeLikeOutcome(params: {
     reason: `點擊未生效（未收到 API 回應且 aria-pressed=${afterPressed ?? 'null'}）`,
   };
 }
+
+export interface FacebookLikeApiInspection {
+  kind: 'success' | 'error' | 'unrelated';
+  reason?: string;
+}
+
+const FB_LIKE_MUTATION_NAME_RE =
+  /fb_api_req_friendly_name=[^&]*(?:FeedbackReact|CometUFIFeedbackReact|StoryLike)/i;
+
+/**
+ * 檢查 Facebook 後端 GraphQL (`POST /api/graphql`) 是否為按讚回應，以及其成功／風控失敗結果。
+ * 結合 `postData` (`fb_api_req_friendly_name`) 與回應內容精準過濾，避免被背景通知／動態牆請求誤喚醒。
+ */
+export function inspectFacebookLikeApiResponse(params: {
+  url: string;
+  status: number;
+  bodyText?: string;
+  postData?: string | null;
+}): FacebookLikeApiInspection {
+  const { url, status, bodyText = '', postData = '' } = params;
+  if (!url.includes('/api/graphql')) {
+    return { kind: 'unrelated' };
+  }
+
+  const reqData = postData || '';
+  const isLikeRequest = FB_LIKE_MUTATION_NAME_RE.test(reqData);
+  const hasFriendlyName = /fb_api_req_friendly_name=/.test(reqData);
+
+  if (status === 429) {
+    return { kind: 'error', reason: 'HTTP 429' };
+  }
+  if ((status === 400 || status === 403) && (isLikeRequest || !hasFriendlyName)) {
+    return { kind: 'error', reason: `HTTP ${status}` };
+  }
+
+  const hasBlockSignal =
+    bodyText.includes('"sentry_block_data"') ||
+    bodyText.includes('1404078') ||
+    bodyText.includes('"code":368');
+  if (hasBlockSignal && (isLikeRequest || !hasFriendlyName || bodyText.includes('"feedback_react"'))) {
+    return {
+      kind: 'error',
+      reason: 'Facebook GraphQL 暫時封鎖操作 (sentry_block_data)',
+    };
+  }
+
+  if (/"feedback_react"\s*:\s*null/.test(bodyText)) {
+    return {
+      kind: 'error',
+      reason: 'Facebook GraphQL 按讚回應為 null (feedback_react: null)',
+    };
+  }
+
+  if (status >= 200 && status < 300) {
+    if (/"feedback_react"\s*:\s*\{/.test(bodyText)) {
+      return { kind: 'success' };
+    }
+    if (isLikeRequest && /"errors"\s*:\s*\[/.test(bodyText)) {
+      return { kind: 'error', reason: 'Facebook GraphQL 回傳錯誤 (errors)' };
+    }
+    if (isLikeRequest && /"data"\s*:\s*\{/.test(bodyText)) {
+      return { kind: 'success' };
+    }
+  }
+
+  return { kind: 'unrelated' };
+}
+
+export interface ThreadsLikeApiInspection {
+  kind: 'success' | 'error' | 'unrelated';
+  reason?: string;
+}
+
+const THREADS_LIKE_MUTATION_NAME_RE =
+  /fb_api_req_friendly_name=[^&]*(?:BarcelonaLike|PostLike|MediaLike|MarkPostLike|LikeMutation)/i;
+
+/**
+ * 檢查 Threads 後端 GraphQL (`POST /api/graphql` 或 `/graphql/query`) 是否為按讚回應，以及其成功／風控失敗結果。
+ */
+export function inspectThreadsLikeApiResponse(params: {
+  url: string;
+  status: number;
+  bodyText?: string;
+  postData?: string | null;
+}): ThreadsLikeApiInspection {
+  const { url, status, bodyText = '', postData = '' } = params;
+  if (!url.includes('/api/graphql') && !url.includes('/graphql/query')) {
+    return { kind: 'unrelated' };
+  }
+
+  const reqData = postData || '';
+  if (/fb_api_req_friendly_name=[^&]*Unlike/i.test(reqData)) {
+    return { kind: 'unrelated' };
+  }
+  const isLikeRequest = THREADS_LIKE_MUTATION_NAME_RE.test(reqData);
+  const hasFriendlyName = /fb_api_req_friendly_name=/.test(reqData);
+
+  if (status === 429) {
+    return { kind: 'error', reason: 'HTTP 429' };
+  }
+  if ((status === 400 || status === 403) && (isLikeRequest || !hasFriendlyName)) {
+    return { kind: 'error', reason: `HTTP ${status}` };
+  }
+
+  if (
+    bodyText.includes('"xdt_mark_post_like":null') ||
+    bodyText.includes('"xdt_mark_media_like":null') ||
+    bodyText.includes('"xig_media_like":null') ||
+    bodyText.includes('"feedback_required"') ||
+    bodyText.includes('"spam":true') ||
+    bodyText.includes('5004002')
+  ) {
+    return {
+      kind: 'error',
+      reason: bodyText.includes('5004002')
+        ? 'GraphQL 5004002 (頻率限制)'
+        : 'API 拒絕按讚 (feedback_required / spam)',
+    };
+  }
+
+  if (status >= 200 && status < 300) {
+    const isGraphqlLikeSuccess =
+      /"(?:xdt_mark_post_like|xdt_mark_media_like|xdt_like_media|xig_media_like)"\s*:\s*(?:\{|true|"[^"]+")/.test(
+        bodyText
+      );
+    if (isGraphqlLikeSuccess) {
+      return { kind: 'success' };
+    }
+    if (isLikeRequest && /"errors"\s*:\s*\[/.test(bodyText)) {
+      return { kind: 'error', reason: 'Threads GraphQL 回傳錯誤 (errors)' };
+    }
+    if (isLikeRequest && /"data"\s*:\s*\{/.test(bodyText)) {
+      return { kind: 'success' };
+    }
+  }
+
+  return { kind: 'unrelated' };
+}
