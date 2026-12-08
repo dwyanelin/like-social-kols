@@ -335,7 +335,7 @@ export async function autoLikeThreads({
           break;
         }
 
-        console.log(`\n⬇️ [Threads] 進行第 ${scroll + 1} 次頁面掃描與捲動...`);
+        console.log(`\n🔍 [Threads] 進行第 ${scroll + 1} 次頁面掃描...`);
         let likesThisScroll = 0;
 
         // 每則貼文容器內的第一顆「讚」svg（支援 <svg><title>讚</title></svg> 與 svg[aria-label="讚"]）
@@ -475,12 +475,15 @@ export async function autoLikeThreads({
         }
 
         if (consecutiveZeroLikes >= 3) {
-          console.log('ℹ️ [Threads] 連續 3 次捲動都沒有按到任何一個讚，判斷近期貼文皆已按過，提早結束...');
+          console.log('ℹ️ [Threads] 連續 3 次掃描都沒有按到任何一個讚，判斷近期貼文皆已按過，提早結束...');
           break;
         }
 
-        await page.evaluate(dist => window.scrollBy(0, dist), jitter(1500));
-        await page.waitForTimeout(jitter(2500));
+        if (scroll < maxScrolls - 1) {
+          console.log(`⬇️ [Threads] 往下捲動載入更多貼文 (第 ${scroll + 1} 次捲動)...`);
+          await page.evaluate(dist => window.scrollBy(0, dist), jitter(1500));
+          await page.waitForTimeout(jitter(2500));
+        }
       }
 
       console.log(`\n📊 [Threads] 總結本次目標執行:`);
@@ -490,7 +493,7 @@ export async function autoLikeThreads({
 
       if (clickCount === 0 && !rateLimitedAbort) {
         console.log(
-          `ℹ️ [Threads] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次捲動範圍內的貼文都已經按過或尚無貼文。`
+          `ℹ️ [Threads] 該目標未找到新的按讚按鍵，可能這 ${maxScrolls} 次掃描範圍內的貼文都已經按過或尚無貼文。`
         );
       }
 
