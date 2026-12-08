@@ -479,3 +479,19 @@ export function createOneShotWaiter<T>(): OneShotWaiter<T> {
     },
   };
 }
+
+export const UNAVAILABLE_PAGE_TEXT_RE =
+  /目前無法查看此內容|此頁面目前無法使用|很抱歉，此頁面無法使用|頁面無法顯示|This content isn't available right now|This Page Isn't Available|Sorry, this page isn't available|This page isn't available|Profile isn't available/i;
+
+/**
+ * 判斷目標帳號頁面是否處於「改名／刪除／暫時停權」等無法查看狀態。
+ * 防誤判保護：只要頁面已偵測到任何真實貼文或互動內容 (hasContent === true)，一律回傳 false，
+ * 避免 KOL 轉發已刪除貼文或貼文內文提到相關字眼時被誤判跳過。
+ */
+export function isUnavailableProfilePage(params: {
+  bodyText: string;
+  hasContent: boolean;
+}): boolean {
+  if (params.hasContent) return false;
+  return UNAVAILABLE_PAGE_TEXT_RE.test(params.bodyText);
+}
