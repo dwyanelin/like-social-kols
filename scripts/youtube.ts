@@ -16,7 +16,6 @@ import {
   YOUTUBE_LIKE_API_URL_RE,
   inspectYouTubeLikeApiResponse,
   evaluateYouTubeLikeOutcome,
-  isYouTubeMediaStreamUrl,
   shouldRecycleYouTubeTab,
   type OneShotWaiter,
   type YouTubeLikeApiInspection,
@@ -115,9 +114,9 @@ export async function autoLikeYouTube({
   const { context } = session;
   let page: Page = session.page;
 
-  // 在 Context 層攔截背景影音串流封包（googlevideo.com/videoplayback），
-  // 我們只需要按讚不需看片，可大幅降低記憶體累積與導頁卡頓逾時，且不影響網頁 HTML/JS 與按讚 API。
-  await context.route(url => isYouTubeMediaStreamUrl(url.href), route => route.abort());
+  // 注意：不可在此呼叫 context.route() 攔截請求！
+  // Playwright 一啟用 route 攔截就會送出 Network.setCacheDisabled(true) 關閉整個瀏覽器快取，
+  // 導致每支影片重下 YouTube 肥大的 JS bundle（載入慢 4~5 倍、偶發白畫面與找不到按讚按鈕）。
 
   // 純事件驅動監聽 YouTube 後端按讚 API (POST /youtubei/v1/like/like)，確保送達且收到回應才切下一支影片
   let activeLikeWaiter: OneShotWaiter<YouTubeLikeApiInspection> | null = null;
@@ -327,9 +326,10 @@ export async function autoLikeYouTube({
 
       for (let i = 0; i < targets.length; i++) {
         const videoPath = targets[i];
+        const videoFullUrl = new URL(videoPath, 'https://www.youtube.com').href;
         console.log(`▶️ [YT] 準備進入第 ${i + 1} 支影片 (${videoPath})...`);
         try {
-          await navigateTo(new URL(videoPath, 'https://www.youtube.com').href);
+          await navigateTo(videoFullUrl);
         } catch (navErr) {
           if (isBrowserClosedError(navErr)) {
             console.error('🛑 [YT] 瀏覽器視窗已被關閉，中止 YouTube 任務。');
@@ -355,14 +355,32 @@ export async function autoLikeYouTube({
           throw navErr;
         }
         try {
-          await page.waitForSelector(LIKE_BUTTON_BASE_SELECTOR, { timeout: 8000 });
+          await page.waitForSelector(LIKE_BUTTON_BASE_SELECTOR, { timeout: 12000 });
         } catch {
-          // 交給下方的狀態檢查回報找不到按鈕
+          // 交給下方的狀態檢查與白畫面重載機制處理
         }
         // 等待 YouTube Web Component 完成 hydration，避免點擊事件空包彈
         await page.waitForTimeout(1500);
 
-        const likeState = await readLikeState();
+        let likeState = await readLikeState();
+
+        // 若偶發白畫面或 Polymer 尚未渲染出按讚按鈕，自動換新分頁重載一次再判定
+        if (likeState === 'notfound') {
+          try {
+            await recycleTab(`第 ${i + 1} 支影片未渲染出按讚按鈕，換新分頁重載`);
+            await navigateTo(videoFullUrl);
+            await page.waitForSelector(LIKE_BUTTON_BASE_SELECTOR, { timeout: 12000 }).catch(() => {});
+            await page.waitForTimeout(1500);
+            likeState = await readLikeState();
+          } catch (reloadErr) {
+            if (isBrowserClosedError(reloadErr)) {
+              console.error('🛑 [YT] 瀏覽器視窗已被關閉，中止 YouTube 任務。');
+              process.exitCode = 1;
+              abortAllTargets = true;
+              break;
+            }
+          }
+        }
 
         if (likeState === 'unliked') {
           let confirmed = false;
