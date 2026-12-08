@@ -282,14 +282,14 @@ describe('scripts/utils', () => {
   });
 
   describe('humanDelayMs, jitter, sleep', () => {
-    it('returns default 2000~5000ms delay when env vars are unset', () => {
+    it('returns default 2000~4000ms delay when env vars are unset', () => {
       delete process.env.DELAY_MIN_MS;
       delete process.env.DELAY_MAX_MS;
       vi.spyOn(Math, 'random').mockReturnValue(0);
       expect(humanDelayMs()).toBe(2000);
 
       vi.spyOn(Math, 'random').mockReturnValue(0.999999);
-      expect(humanDelayMs()).toBe(5000);
+      expect(humanDelayMs()).toBe(4000);
     });
 
     it('handles swapped DELAY_MIN_MS and DELAY_MAX_MS gracefully', () => {
