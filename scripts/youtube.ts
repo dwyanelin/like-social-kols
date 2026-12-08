@@ -1,3 +1,4 @@
+import type { Page } from 'playwright';
 import {
   openSessionSafely,
   ensureBrowserProfile,
@@ -8,9 +9,15 @@ import {
   resolveStartOffset,
   humanDelayMs,
   createOneShotWaiter,
+  gotoWithRetry,
+  isBrowserClosedError,
+  isTransientNavigationError,
+  MAX_CONSECUTIVE_NAV_FAILURES,
   YOUTUBE_LIKE_API_URL_RE,
   inspectYouTubeLikeApiResponse,
   evaluateYouTubeLikeOutcome,
+  isYouTubeMediaStreamUrl,
+  shouldRecycleYouTubeTab,
   type OneShotWaiter,
   type YouTubeLikeApiInspection,
 } from './utils';
@@ -105,25 +112,63 @@ export async function autoLikeYouTube({
 
   const session = await openSessionSafely(YT_PROFILE_DIR);
   if (!session) return;
-  const { context, page } = session;
+  const { context } = session;
+  let page: Page = session.page;
+
+  // 在 Context 層攔截背景影音串流封包（googlevideo.com/videoplayback），
+  // 我們只需要按讚不需看片，可大幅降低記憶體累積與導頁卡頓逾時，且不影響網頁 HTML/JS 與按讚 API。
+  await context.route(url => isYouTubeMediaStreamUrl(url.href), route => route.abort());
 
   // 純事件驅動監聽 YouTube 後端按讚 API (POST /youtubei/v1/like/like)，確保送達且收到回應才切下一支影片
   let activeLikeWaiter: OneShotWaiter<YouTubeLikeApiInspection> | null = null;
-  page.on('response', async res => {
-    try {
-      if (!activeLikeWaiter || res.request().method() !== 'POST') return;
-      const url = res.url();
-      if (!YOUTUBE_LIKE_API_URL_RE.test(url)) return;
-      const status = res.status();
-      const bodyText = status >= 200 && status < 300 ? await res.text() : '';
-      const inspection = inspectYouTubeLikeApiResponse({ url, status, bodyText });
-      if (inspection.kind !== 'unrelated') {
-        activeLikeWaiter?.notify(inspection);
+  const attachLikeResponseListener = (targetPage: Page) => {
+    targetPage.on('response', async res => {
+      try {
+        if (!activeLikeWaiter || res.request().method() !== 'POST') return;
+        const url = res.url();
+        if (!YOUTUBE_LIKE_API_URL_RE.test(url)) return;
+        const status = res.status();
+        const bodyText = status >= 200 && status < 300 ? await res.text() : '';
+        const inspection = inspectYouTubeLikeApiResponse({ url, status, bodyText });
+        if (inspection.kind !== 'unrelated') {
+          activeLikeWaiter?.notify(inspection);
+        }
+      } catch {
+        // 忽略讀取回應失敗
       }
-    } catch {
-      // 忽略讀取回應失敗
+    });
+  };
+  attachLikeResponseListener(page);
+
+  let navigationsSinceRecycle = 0;
+  let consecutiveNavFailures = 0;
+
+  /** 開啟乾淨新分頁並關閉舊分頁，釋放 YouTube 單一分頁累積的 Renderer 記憶體與卡住的連線佇列 */
+  const recycleTab = async (reason: string): Promise<Page> => {
+    console.log(`♻️ [YT] 正在換開新分頁 (${reason})...`);
+    const oldPage = page;
+    const freshPage = await context.newPage();
+    attachLikeResponseListener(freshPage);
+    page = freshPage;
+    navigationsSinceRecycle = 0;
+    await oldPage.close().catch(() => {});
+    return page;
+  };
+
+  /** 具防卡死機制的導頁：定期自動換分頁 + 逾時自動換分頁重試 1 次 */
+  const navigateTo = async (url: string): Promise<void> => {
+    if (shouldRecycleYouTubeTab(navigationsSinceRecycle)) {
+      await recycleTab(`已累計導頁 ${navigationsSinceRecycle} 次，釋放分頁記憶體`);
     }
-  });
+    await gotoWithRetry(page, url, {
+      timeoutMs: 25000,
+      retries: 1,
+      retryDelayMs: 2000,
+      onRetry: () => recycleTab('導頁逾時，換新分頁重試'),
+    });
+    navigationsSinceRecycle++;
+    consecutiveNavFailures = 0;
+  };
 
   const readLikeState = async (): Promise<'liked' | 'unliked' | 'notfound'> =>
     page.evaluate(sel => {
@@ -158,7 +203,30 @@ export async function autoLikeYouTube({
     for (let idx = startOffset; idx < urls.length; idx++) {
       const targetUrl = urls[idx];
       console.log(`\n➡️ [YT] 目前目標 (${idx + 1}/${urls.length}): ${targetUrl}`);
-      await page.goto(targetUrl, { waitUntil: 'domcontentloaded' });
+      try {
+        await navigateTo(targetUrl);
+      } catch (navErr) {
+        if (isBrowserClosedError(navErr)) {
+          console.error('🛑 [YT] 瀏覽器視窗已被關閉，中止 YouTube 任務。');
+          process.exitCode = 1;
+          break;
+        }
+        if (isTransientNavigationError(navErr)) {
+          consecutiveNavFailures++;
+          console.warn(
+            `⚠️ [YT] 無法載入頻道頁面（連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}），跳過此目標: ${(navErr as Error).message}`
+          );
+          if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+            console.error(
+              `🚫 [YT] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 次導頁失敗，判斷網路異常，中止 YouTube 任務。`
+            );
+            process.exitCode = 1;
+            break;
+          }
+          continue;
+        }
+        throw navErr;
+      }
 
       console.log('⏳ [YT] 正在等待頁面載入內容...');
       try {
@@ -203,7 +271,30 @@ export async function autoLikeYouTube({
         const shortsUrl = toShortsTabUrl(targetUrl);
         if (shortsUrl) {
           console.log(`ℹ️ [YT] 此頻道無一般影片 (videos)，轉而前往 Shorts 分頁: ${shortsUrl}`);
-          await page.goto(shortsUrl, { waitUntil: 'domcontentloaded' });
+          try {
+            await navigateTo(shortsUrl);
+          } catch (navErr) {
+            if (isBrowserClosedError(navErr)) {
+              console.error('🛑 [YT] 瀏覽器視窗已被關閉，中止 YouTube 任務。');
+              process.exitCode = 1;
+              break;
+            }
+            if (isTransientNavigationError(navErr)) {
+              consecutiveNavFailures++;
+              console.warn(
+                `⚠️ [YT] 無法載入 Shorts 分頁（連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}），跳過此目標: ${(navErr as Error).message}`
+              );
+              if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+                console.error(
+                  `🚫 [YT] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 次導頁失敗，判斷網路異常，中止 YouTube 任務。`
+                );
+                process.exitCode = 1;
+                break;
+              }
+              continue;
+            }
+            throw navErr;
+          }
           try {
             await page.waitForSelector(SHORTS_LINK_SELECTOR, { timeout: 10000 });
           } catch {
@@ -232,11 +323,37 @@ export async function autoLikeYouTube({
 
       let likeCount = 0;
       let notLikedConsecutiveCount = 0;
+      let abortAllTargets = false;
 
       for (let i = 0; i < targets.length; i++) {
         const videoPath = targets[i];
         console.log(`▶️ [YT] 準備進入第 ${i + 1} 支影片 (${videoPath})...`);
-        await page.goto(new URL(videoPath, 'https://www.youtube.com').href, { waitUntil: 'domcontentloaded' });
+        try {
+          await navigateTo(new URL(videoPath, 'https://www.youtube.com').href);
+        } catch (navErr) {
+          if (isBrowserClosedError(navErr)) {
+            console.error('🛑 [YT] 瀏覽器視窗已被關閉，中止 YouTube 任務。');
+            process.exitCode = 1;
+            abortAllTargets = true;
+            break;
+          }
+          if (isTransientNavigationError(navErr)) {
+            consecutiveNavFailures++;
+            console.warn(
+              `⚠️ [YT] 第 ${i + 1} 支影片 (${videoPath}) 載入逾時（連續失敗 ${consecutiveNavFailures}/${MAX_CONSECUTIVE_NAV_FAILURES}），跳過此影片...`
+            );
+            if (consecutiveNavFailures >= MAX_CONSECUTIVE_NAV_FAILURES) {
+              console.error(
+                `🚫 [YT] 連續 ${MAX_CONSECUTIVE_NAV_FAILURES} 次導頁失敗，判斷網路異常，中止 YouTube 任務。`
+              );
+              process.exitCode = 1;
+              abortAllTargets = true;
+              break;
+            }
+            continue;
+          }
+          throw navErr;
+        }
         try {
           await page.waitForSelector(LIKE_BUTTON_BASE_SELECTOR, { timeout: 8000 });
         } catch {
@@ -334,6 +451,7 @@ export async function autoLikeYouTube({
       }
 
       console.log(`\n📊 [YT] 目標 [${targetUrl}] 結束，共實際按了 ${likeCount} 個讚`);
+      if (abortAllTargets) break;
     }
   } catch (error) {
     console.error('❌ YouTube 腳本發生錯誤:', error);
