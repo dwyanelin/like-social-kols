@@ -39,6 +39,8 @@ import {
   evaluateInstagramLikeOutcome,
   createOneShotWaiter,
   isUnavailableProfilePage,
+  inspectYouTubeLikeApiResponse,
+  evaluateYouTubeLikeOutcome,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -734,6 +736,126 @@ describe('scripts/utils', () => {
           hasContent: false,
         })
       ).toBe(false);
+    });
+  });
+
+  describe('inspectYouTubeLikeApiResponse', () => {
+    it('returns unrelated for non-like endpoints including removelike and dislike', () => {
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/removelike?prettyPrint=false',
+          status: 200,
+          bodyText: '{}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/dislike',
+          status: 200,
+          bodyText: '{}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/player',
+          status: 200,
+          bodyText: '{}',
+        })
+      ).toEqual({ kind: 'unrelated' });
+    });
+
+    it('returns success on HTTP 200 like/like without top-level error object', () => {
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false',
+          status: 200,
+          bodyText: JSON.stringify({ responseContext: {}, actions: [] }),
+        })
+      ).toEqual({ kind: 'success' });
+
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/like',
+          status: 200,
+          bodyText: 'non-json-ok',
+        })
+      ).toEqual({ kind: 'success' });
+    });
+
+    it('returns error on non-2xx HTTP status or JSON error payload', () => {
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false',
+          status: 429,
+        })
+      ).toEqual({ kind: 'error', reason: 'HTTP 429' });
+
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false',
+          status: 200,
+          bodyText: JSON.stringify({ error: { code: 403, message: 'Rate limit exceeded' } }),
+        })
+      ).toEqual({ kind: 'error', reason: 'Rate limit exceeded' });
+
+      expect(
+        inspectYouTubeLikeApiResponse({
+          url: 'https://www.youtube.com/youtubei/v1/like/like?prettyPrint=false',
+          status: 200,
+          bodyText: JSON.stringify({ error: { status: 'PERMISSION_DENIED' } }),
+        })
+      ).toEqual({ kind: 'error', reason: 'PERMISSION_DENIED' });
+    });
+  });
+
+  describe('evaluateYouTubeLikeOutcome', () => {
+    it('confirms immediately when backend API returns success', () => {
+      expect(
+        evaluateYouTubeLikeOutcome({
+          apiResult: { kind: 'success' },
+          afterPressed: 'true',
+        })
+      ).toEqual({ confirmed: true, shouldRetry: false });
+    });
+
+    it('rejects without retry when backend API returns error', () => {
+      expect(
+        evaluateYouTubeLikeOutcome({
+          apiResult: { kind: 'error', reason: 'HTTP 429' },
+          afterPressed: 'false',
+        })
+      ).toEqual({
+        confirmed: false,
+        shouldRetry: false,
+        reason: '後端拒絕按讚 (HTTP 429)',
+      });
+    });
+
+    it('confirms without retry when API was not captured but UI already flipped to aria-pressed="true"', () => {
+      const outcome = evaluateYouTubeLikeOutcome({
+        apiResult: null,
+        afterPressed: 'true',
+      });
+      expect(outcome.confirmed).toBe(true);
+      expect(outcome.shouldRetry).toBe(false);
+    });
+
+    it('marks whiffed click for retry when no API fired and aria-pressed remained false or null', () => {
+      const outcomeFalse = evaluateYouTubeLikeOutcome({
+        apiResult: null,
+        afterPressed: 'false',
+      });
+      expect(outcomeFalse.confirmed).toBe(false);
+      expect(outcomeFalse.shouldRetry).toBe(true);
+      expect(outcomeFalse.reason).toContain('aria-pressed=false');
+
+      const outcomeNull = evaluateYouTubeLikeOutcome({
+        apiResult: null,
+        afterPressed: null,
+      });
+      expect(outcomeNull.confirmed).toBe(false);
+      expect(outcomeNull.shouldRetry).toBe(true);
+      expect(outcomeNull.reason).toContain('aria-pressed=null');
     });
   });
 });

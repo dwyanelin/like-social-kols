@@ -7,6 +7,12 @@ import {
   parseStartIndexArg,
   resolveStartOffset,
   humanDelayMs,
+  createOneShotWaiter,
+  YOUTUBE_LIKE_API_URL_RE,
+  inspectYouTubeLikeApiResponse,
+  evaluateYouTubeLikeOutcome,
+  type OneShotWaiter,
+  type YouTubeLikeApiInspection,
 } from './utils';
 import 'dotenv/config';
 
@@ -101,6 +107,45 @@ export async function autoLikeYouTube({
   if (!session) return;
   const { context, page } = session;
 
+  // 純事件驅動監聽 YouTube 後端按讚 API (POST /youtubei/v1/like/like)，確保送達且收到回應才切下一支影片
+  let activeLikeWaiter: OneShotWaiter<YouTubeLikeApiInspection> | null = null;
+  page.on('response', async res => {
+    try {
+      if (!activeLikeWaiter || res.request().method() !== 'POST') return;
+      const url = res.url();
+      if (!YOUTUBE_LIKE_API_URL_RE.test(url)) return;
+      const status = res.status();
+      const bodyText = status >= 200 && status < 300 ? await res.text() : '';
+      const inspection = inspectYouTubeLikeApiResponse({ url, status, bodyText });
+      if (inspection.kind !== 'unrelated') {
+        activeLikeWaiter?.notify(inspection);
+      }
+    } catch {
+      // 忽略讀取回應失敗
+    }
+  });
+
+  const readLikeState = async (): Promise<'liked' | 'unliked' | 'notfound'> =>
+    page.evaluate(sel => {
+      const btn = document.querySelector<HTMLButtonElement>(sel);
+      if (!btn) return 'notfound';
+      // 雙重保險：確保絕不是倒讚鈕
+      if (btn.closest('dislike-button-view-model')) return 'notfound';
+      const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
+      if (aria.includes('不喜歡') || aria.includes('dislike')) return 'notfound';
+      const pressed = btn.getAttribute('aria-pressed');
+      if (pressed === 'true') return 'liked';
+      if (pressed === 'false') return 'unliked';
+      return 'notfound';
+    }, LIKE_BUTTON_BASE_SELECTOR);
+
+  const readLikePressedAttr = async (): Promise<string | null> =>
+    page.evaluate(sel => {
+      const btn = document.querySelector<HTMLButtonElement>(sel);
+      if (!btn || btn.closest('dislike-button-view-model')) return null;
+      return btn.getAttribute('aria-pressed');
+    }, LIKE_BUTTON_BASE_SELECTOR);
+
   try {
     // 第 0 秒快篩：直接檢查開啟中瀏覽器的真實 Cookie，若已缺漏或過期立即秒停
     const initialSessions = await getContextPlatformSessions(context);
@@ -189,44 +234,92 @@ export async function autoLikeYouTube({
       let notLikedConsecutiveCount = 0;
 
       for (let i = 0; i < targets.length; i++) {
-        console.log(`▶️ [YT] 準備進入第 ${i + 1} 支影片...`);
-        await page.goto(new URL(targets[i], 'https://www.youtube.com').href, { waitUntil: 'domcontentloaded' });
-        await page.waitForTimeout(3000);
+        const videoPath = targets[i];
+        console.log(`▶️ [YT] 準備進入第 ${i + 1} 支影片 (${videoPath})...`);
+        await page.goto(new URL(videoPath, 'https://www.youtube.com').href, { waitUntil: 'domcontentloaded' });
+        try {
+          await page.waitForSelector(LIKE_BUTTON_BASE_SELECTOR, { timeout: 8000 });
+        } catch {
+          // 交給下方的狀態檢查回報找不到按鈕
+        }
+        // 等待 YouTube Web Component 完成 hydration，避免點擊事件空包彈
+        await page.waitForTimeout(1500);
 
-        const likeState = await page.evaluate(sel => {
-          const btn = document.querySelector<HTMLButtonElement>(sel);
-          if (!btn) return 'notfound';
-          // 雙重保險：確保絕不是倒讚鈕
-          if (btn.closest('dislike-button-view-model')) return 'notfound';
-          const aria = (btn.getAttribute('aria-label') || '').toLowerCase();
-          if (aria.includes('不喜歡') || aria.includes('dislike')) return 'notfound';
-          const pressed = btn.getAttribute('aria-pressed');
-          if (pressed === 'true') return 'liked';
-          if (pressed === 'false') return 'unliked';
-          return 'notfound';
-        }, LIKE_BUTTON_BASE_SELECTOR);
+        const likeState = await readLikeState();
 
-        const likeButton = likeState === 'unliked' ? await page.$(LIKE_BUTTON_BASE_SELECTOR) : null;
+        if (likeState === 'unliked') {
+          let confirmed = false;
 
-        if (likeButton) {
-          try {
-            console.log(`👍 [YT] 正在點擊第 ${i + 1} 支影片的讚...`);
-            try {
-              await likeButton.scrollIntoViewIfNeeded({ timeout: 3000 });
-              await page.waitForTimeout(500);
-              await likeButton.click({ timeout: 5000 });
-            } catch {
-              console.log('   (真實點擊受阻或超時，改用 JS 強制點擊...)');
-              await likeButton.evaluate(b => (b as HTMLElement).click());
+          for (let attempt = 1; attempt <= 2; attempt++) {
+            // 每次點擊前重新確認仍為未按讚，杜絕重試時誤把已按讚的影片收回讚
+            const currentState = attempt === 1 ? likeState : await readLikeState();
+            if (currentState === 'liked') {
+              confirmed = true;
+              break;
+            }
+            if (currentState !== 'unliked') {
+              console.log(`⚠️ [YT] 第 ${i + 1} 支影片 (${videoPath}) 重試前找不到按讚按鈕，跳過。`);
+              break;
             }
 
-            await page.waitForTimeout(humanDelayMs());
-            console.log(`🎉 [YT] 第 ${i + 1} 支影片按讚成功！`);
+            const likeButton = await page.$(LIKE_BUTTON_BASE_SELECTOR);
+            if (!likeButton) {
+              console.log(`⚠️ [YT] 未找到第 ${i + 1} 支影片 (${videoPath}) 的按讚按鈕，跳過。`);
+              break;
+            }
+
+            const waiter = createOneShotWaiter<YouTubeLikeApiInspection>();
+            activeLikeWaiter = waiter;
+
+            try {
+              if (attempt === 1) {
+                console.log(`👍 [YT] 正在點擊第 ${i + 1} 支影片的讚...`);
+              } else {
+                console.log(`🔄 [YT] 正在重試點擊第 ${i + 1} 支影片的讚 (${videoPath})...`);
+              }
+
+              // 捲動至視窗中央，避免被 YouTube 固定置頂導覽列 (#masthead-container) 遮擋
+              await likeButton.evaluate(b => (b as HTMLElement).scrollIntoView({ block: 'center', behavior: 'instant' })).catch(() => {});
+              await page.waitForTimeout(400);
+
+              try {
+                await likeButton.click({ timeout: 5000 });
+              } catch {
+                console.log('   (真實點擊受阻或超時，改用 JS 強制點擊...)');
+                await likeButton.evaluate(b => (b as HTMLElement).click());
+              }
+
+              // 等後端 POST /youtubei/v1/like/like 回應（一收到即 0ms 喚醒，最長等 5 秒），避免切頁中斷請求
+              const apiResult = await waiter.wait(5000);
+              const afterPressed = await readLikePressedAttr();
+              const outcome = evaluateYouTubeLikeOutcome({ apiResult, afterPressed });
+
+              if (outcome.confirmed) {
+                confirmed = true;
+                const note = outcome.reason ? ` (${outcome.reason})` : '';
+                console.log(`🎉 [YT] 第 ${i + 1} 支影片按讚成功！${note}`);
+                break;
+              }
+
+              if (outcome.shouldRetry && attempt < 2) {
+                console.log(`   ⚠️ [YT] 初次點擊未生效（${outcome.reason}），1.5 秒後重試...`);
+                await page.waitForTimeout(1500);
+              } else {
+                console.log(`⚠️ [YT] 第 ${i + 1} 支影片 (${videoPath}) 按讚未確認：${outcome.reason}`);
+              }
+            } catch (e) {
+              console.log(`⚠️ [YT] 點擊失敗 (${videoPath}): ${(e as Error).message}`);
+            } finally {
+              activeLikeWaiter = null;
+              waiter.cancel();
+            }
+          }
+
+          if (confirmed) {
             likeCount++;
             notLikedConsecutiveCount = 0;
-          } catch (e) {
-            console.log(`⚠️ [YT] 點擊失敗: ${(e as Error).message}`);
           }
+          await page.waitForTimeout(humanDelayMs());
         } else if (likeState === 'liked') {
           console.log(`ℹ️ [YT] 第 ${i + 1} 支影片已經按過讚了。`);
           notLikedConsecutiveCount++;
@@ -236,7 +329,7 @@ export async function autoLikeYouTube({
             break;
           }
         } else {
-          console.log(`⚠️ [YT] 未找到第 ${i + 1} 支影片的按讚按鈕，跳過。`);
+          console.log(`⚠️ [YT] 未找到第 ${i + 1} 支影片 (${videoPath}) 的按讚按鈕，跳過。`);
         }
       }
 
