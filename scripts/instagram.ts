@@ -64,7 +64,7 @@ const MAIN_LIKE_MIN_SIZE = 20;
 export async function autoLikeInstagram({
   urls,
   maxScrolls = 30,
-  maxClicks = 200,
+  maxClicks = 120,
   maxSessionClicks,
   maxPosts,
   startIndex = 1,
@@ -82,7 +82,7 @@ export async function autoLikeInstagram({
 
   const effectiveMaxClicks = maxPosts ?? maxClicks;
   const sessionCap =
-    maxSessionClicks ?? (parseInt(process.env.IG_MAX_LIKES_PER_RUN || '', 10) || 200);
+    maxSessionClicks ?? (parseInt(process.env.IG_MAX_LIKES_PER_RUN || '', 10) || 300);
 
   const startNote =
     startOffset > 0 ? `，從第 ${startOffset + 1} 個開始（尚餘 ${urls.length - startOffset} 個）` : '';
