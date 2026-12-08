@@ -573,15 +573,6 @@ export function isUnavailableProfilePage(params: {
 /** 嚴格只匹配 YouTube 網頁版「按讚」API（排除 removelike 與 dislike） */
 export const YOUTUBE_LIKE_API_URL_RE = /\/youtubei\/v1\/like\/like(?:\?|$)/;
 
-/** 嚴格只匹配 YouTube 影音串流封包（googlevideo.com/videoplayback），不影響頁面 HTML/JS 與按讚 API */
-export const YOUTUBE_MEDIA_STREAM_URL_RE =
-  /^https?:\/\/[^/]*\.googlevideo\.com\/videoplayback(?:\?|$)/i;
-
-/** 判斷是否為可安全攔截的 YouTube 背景影音串流請求，減少記憶體累積與導頁逾時 */
-export function isYouTubeMediaStreamUrl(url: string): boolean {
-  return YOUTUBE_MEDIA_STREAM_URL_RE.test(url);
-}
-
 /** YouTube 瀏覽器模式每累計導頁幾次就自動換新分頁以釋放 Chromium Renderer 記憶體 */
 export const YT_TAB_RECYCLE_INTERVAL = 20;
 
