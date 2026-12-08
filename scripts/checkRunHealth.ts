@@ -21,6 +21,11 @@ export type RunHealthClassification =
   | 'user_closed_browser'
   | 'needs_agent_heal';
 
+export interface UnavailableTargetInfo {
+  platform: 'FB' | 'IG' | 'Threads';
+  url: string;
+}
+
 export interface RunHealthReport {
   requestId: string;
   date: string;
@@ -35,6 +40,7 @@ export interface RunHealthReport {
   completedPlatforms: MetaPlatformKey[];
   incompletePlatforms: MetaPlatformKey[];
   anomalies: string[];
+  unavailableTargets: UnavailableTargetInfo[];
   notifyTitle?: string;
   notifyMessage?: string;
   platforms: Record<MetaPlatformKey, PlatformRunStats>;
@@ -79,6 +85,38 @@ function extractConfirmedLikes(segment: string, platformLabel: string): number {
   const re = new RegExp(`✅ ${platformLabel} 任務結束 \\(本次執行共成功按讚 (\\d+) 則\\)`);
   const m = segment.match(re);
   return m ? parseInt(m[1], 10) : 0;
+}
+
+export function extractUnavailableTargets(segment: string): UnavailableTargetInfo[] {
+  const re = /⚠️ \[(FB|IG|Threads)\] 目標頁面無法查看[^:]*:\s*(https?:\/\/\S+)/g;
+  const seen = new Set<string>();
+  const results: UnavailableTargetInfo[] = [];
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(segment)) !== null) {
+    const platform = match[1] as 'FB' | 'IG' | 'Threads';
+    const url = match[2];
+    const key = `${platform}|${url}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      results.push({ platform, url });
+    }
+  }
+  return results;
+}
+
+function formatUnavailableTargetLabel(item: UnavailableTargetInfo): string {
+  try {
+    const parsed = new URL(item.url);
+    const cleanPath = parsed.pathname.replace(/^\/+|\/+$/g, '');
+    const slug = cleanPath
+      ? parsed.search
+        ? `${cleanPath}${parsed.search}`
+        : cleanPath
+      : parsed.hostname;
+    return `[${item.platform}] ${slug}`;
+  } catch {
+    return `[${item.platform}] ${item.url}`;
+  }
 }
 
 /**
@@ -151,6 +189,7 @@ export function analyzeRunLog(
   };
 
   const anomalies: string[] = [];
+  const unavailableTargets = extractUnavailableTargets(segment);
 
   const rateLimitMatches = segment.match(/🛑 \[(FB|IG|Threads)\] 偵測到 Meta 暫時限制[^\n]*/g);
   if (rateLimitMatches) {
@@ -236,6 +275,7 @@ export function analyzeRunLog(
       completedPlatforms,
       incompletePlatforms,
       anomalies,
+      unavailableTargets,
       notifyTitle: '⚠️ Like Social KOLs：觸發平台風控冷卻',
       notifyMessage: '偵測到 Meta 暫時限制按讚，保護機制已停機冷卻，今日不會自動重跑。',
       platforms,
@@ -258,6 +298,7 @@ export function analyzeRunLog(
       completedPlatforms,
       incompletePlatforms,
       anomalies,
+      unavailableTargets,
       notifyTitle: '🔑 Like Social KOLs：需要重新登入',
       notifyMessage: '偵測到社群登入狀態失效或需驗證，請執行 pnpm login-social 重新登入。',
       platforms,
@@ -280,6 +321,7 @@ export function analyzeRunLog(
       completedPlatforms,
       incompletePlatforms,
       anomalies,
+      unavailableTargets,
       platforms,
     };
   }
@@ -308,11 +350,25 @@ export function analyzeRunLog(
       completedPlatforms,
       incompletePlatforms,
       anomalies,
+      unavailableTargets,
       platforms,
     };
   }
 
-  // 5. 完全健康
+  // 5. 完全健康（若過程中發現無法查看的目標頁面，發送桌面通知提醒使用者確認，不觸發自動修復或重跑）
+  const unavailableNotify =
+    unavailableTargets.length > 0
+      ? {
+          notifyTitle: '🔎 Like Social KOLs：發現無法查看的目標頁面',
+          notifyMessage: `已略過：${unavailableTargets
+            .slice(0, 3)
+            .map(formatUnavailableTargetLabel)
+            .join('、')}${
+            unavailableTargets.length > 3 ? ` 等共 ${unavailableTargets.length} 個` : ''
+          }（可能改名、刪除或暫時停權，請確認是否更新 .env）`,
+        }
+      : {};
+
   return {
     requestId,
     date,
@@ -327,6 +383,8 @@ export function analyzeRunLog(
     completedPlatforms,
     incompletePlatforms,
     anomalies: [],
+    unavailableTargets,
+    ...unavailableNotify,
     platforms,
   };
 }
@@ -648,6 +706,11 @@ export function runHealthCheck(options: {
       fs.unlinkSync(pendingHealFile);
     }
     console.log(`\n💚 [HealthCheck] 本次執行健康檢查結果: ${report.classification}`);
+    if (report.unavailableTargets.length > 0) {
+      console.log(
+        `🔎 [HealthCheck] 本次略過 ${report.unavailableTargets.length} 個無法查看的目標頁面: ${report.unavailableTargets.map(formatUnavailableTargetLabel).join(', ')}`
+      );
+    }
   }
 
   return report;
