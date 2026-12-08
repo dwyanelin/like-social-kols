@@ -346,8 +346,8 @@ export async function autoLikeInstagram({
 
             if (state === 'unliked') {
               validPostLikeCount++;
-              // 點開貼文彈窗後等待 1.5~2.5 秒讓前端貼文詳情載入穩定，避免馬上按讚被背景舊資料覆蓋彈回
-              await page.waitForTimeout(jitter(2000, 0.25));
+              // 點開貼文彈窗後等待 1.6~2.4 秒讓前端貼文詳情載入穩定，避免馬上按讚被背景舊資料覆蓋彈回
+              await page.waitForTimeout(jitter(2000, 0.2));
 
               // 先掛好一次性事件監聽再點擊，避免極快回應在 click() 返回前漏接
               const likeWaiter = createOneShotWaiter<InstagramLikeApiInspection>();
