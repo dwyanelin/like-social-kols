@@ -14,6 +14,7 @@ import {
   gotoWithRetry,
   waitForPageSignals,
   classifyPageAuthState,
+  isUnavailableProfilePage,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
 import 'dotenv/config';
@@ -120,12 +121,9 @@ export async function autoLikeThreads({
         loginAnchors.some(a => !a.closest('div[data-pressable-container="true"]')) ||
         document.querySelector('input[autocomplete="username"]') !== null;
       const hasNav = document.querySelector(navSelector) !== null && !hasGuestLoginBtn;
+      const hasPosts = document.querySelector('div[data-pressable-container="true"]') !== null;
       const bodyText = document.body ? document.body.innerText : '';
-      const isPageUnavailable =
-        /很抱歉，此頁面無法使用|頁面無法顯示|Sorry, this page isn't available|This page isn't available/i.test(
-          bodyText
-        );
-      return { hasNav, hasGuestLoginBtn, isPageUnavailable };
+      return { hasNav, hasGuestLoginBtn, hasPosts, bodyText };
     }, LOGGED_IN_SELECTOR);
 
   const tryInstagramSsoOnce = async (): Promise<boolean> => {
@@ -228,9 +226,20 @@ export async function autoLikeThreads({
         let liveSessions = await getContextPlatformSessions(context);
         let domAuth = await inspectThreadsDomAuth();
 
-        // 若該帳號尚未開通 Threads 或網址 404（且並未出現訪客登入按鈕、Cookie 有效），直接快速略過
-        if (domAuth.isPageUnavailable && !domAuth.hasGuestLoginBtn && liveSessions.threads) {
-          console.log('⚠️ [Threads] 此帳號可能尚未開通 Threads 或網址不存在，跳過。');
+        // 若該帳號尚未開通 Threads、改名或已停權（且頁面無串文、無訪客登入按鈕、Cookie 有效），直接快速略過
+        const isPageUnavailable = isUnavailableProfilePage({
+          bodyText: domAuth.bodyText,
+          hasContent: domAuth.hasPosts,
+        });
+        if (isPageUnavailable && !domAuth.hasGuestLoginBtn && liveSessions.threads) {
+          console.warn(
+            `[${formatLogTimestamp()}] ⚠️ [Threads] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
+          );
+          if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
+            recordDailyPlatformProgress('threads', urls.length, urls.length, {
+              completedAll: true,
+            });
+          }
           continue;
         }
 

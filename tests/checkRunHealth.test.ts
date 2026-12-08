@@ -14,6 +14,7 @@ vi.mock('child_process', () => ({
 import {
   ONE_TIME_SKIP_FILE,
   extractLatestRunSegment,
+  extractUnavailableTargets,
   analyzeRunLog,
   sendMacNotification,
   parseCliArgs,
@@ -487,6 +488,75 @@ describe('scripts/checkRunHealth', () => {
       const report = runHealthCheck({ exitCode: 1, logFile });
       expect(report?.classification).toBe('manual_login_required');
       expect(execFileSyncMock).toHaveBeenCalledOnce();
+    });
+
+    it('extracts deduplicated unavailable targets and notifies user without triggering agent heal or rerun', () => {
+      Object.defineProperty(process, 'platform', { value: 'darwin' });
+      const logFile = path.join(tmpDir, 'launchd-2026-12-08.log');
+      const logBody = [
+        '🚀 [2026-12-08 09:00:00] start',
+        '📋 目標總覽: FB 2 個 | YT 0 個 | IG 2 個 | Threads 1 個',
+        '➡️ [FB] 目前目標 (1/2): https://www.facebook.com/kmti2026',
+        '[2026-12-08 09:01:00] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/kmti2026',
+        '[2026-12-08 09:01:01] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/kmti2026',
+        '➡️ [FB] 目前目標 (2/2): https://www.facebook.com/profile.php?id=10001',
+        '[2026-12-08 09:01:20] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/profile.php?id=10001',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 4',
+        '✅ Facebook 任務結束 (本次執行共成功按讚 2 則)',
+        '➡️ [IG] 目前目標 (1/2): https://www.instagram.com/renamed_ig/',
+        '[2026-12-08 09:02:00] ⚠️ [IG] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.instagram.com/renamed_ig/',
+        '➡️ [IG] 目前目標 (2/2): https://www.instagram.com/normal_ig/',
+        '   - 累計掃描到的貼文 (不重複): 3',
+        '✅ Instagram 任務結束 (本次執行共成功按讚 1 則)',
+        '➡️ [Threads] 目前目標 (1/1): https://www.threads.com/@gone_threads',
+        '[2026-12-08 09:03:00] ⚠️ [Threads] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.threads.com/@gone_threads',
+        '✅ Threads 任務結束 (本次執行共成功按讚 0 則)',
+      ].join('\n');
+      fs.writeFileSync(logFile, logBody, 'utf8');
+
+      const extracted = extractUnavailableTargets(logBody);
+      expect(extracted).toEqual([
+        { platform: 'FB', url: 'https://www.facebook.com/kmti2026' },
+        { platform: 'FB', url: 'https://www.facebook.com/profile.php?id=10001' },
+        { platform: 'IG', url: 'https://www.instagram.com/renamed_ig/' },
+        { platform: 'Threads', url: 'https://www.threads.com/@gone_threads' },
+      ]);
+
+      const report = runHealthCheck({ exitCode: 0, logFile });
+      expect(report?.classification).toBe('healthy');
+      expect(report?.needsAgentHeal).toBe(false);
+      expect(report?.shouldRerunAfterFix).toBe(false);
+      expect(report?.unavailableTargets).toHaveLength(4);
+      expect(report?.notifyTitle).toBe('🔎 Like Social KOLs：發現無法查看的目標頁面');
+      expect(report?.notifyMessage).toContain('[FB] kmti2026');
+      expect(report?.notifyMessage).toContain('[FB] profile.php?id=10001');
+      expect(report?.notifyMessage).toContain('[IG] renamed_ig');
+      expect(report?.notifyMessage).toContain('等共 4 個');
+      expect(fs.existsSync(path.join(tmpDir, 'pending-heal-request.json'))).toBe(false);
+      expect(execFileSyncMock).toHaveBeenCalledOnce();
+    });
+
+    it('formats healthy notification cleanly without overflow suffix when <= 3 unavailable targets exist', () => {
+      const report = analyzeRunLog(
+        [
+          '🚀 [2026-12-08 09:00:00] start',
+          '📋 目標總覽: FB 2 個 | YT 0 個 | IG 0 個 | Threads 0 個',
+          '➡️ [FB] 目前目標 (1/2): https://www.facebook.com/',
+          '[2026-12-08 09:01:00] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/',
+          '➡️ [FB] 目前目標 (2/2): https://www.facebook.com/ok',
+          '   - 累計掃描到的讚物件 (含留言，不重複): 2',
+          '✅ Facebook 任務結束 (本次執行共成功按讚 1 則)',
+        ].join('\n'),
+        {
+          exitCode: 0,
+          date: '2026-12-08',
+          logFile: 'logs/launchd-2026-12-08.log',
+          autoHealAlreadyUsedToday: false,
+        }
+      );
+      expect(report.classification).toBe('healthy');
+      expect(report.notifyMessage).toContain('[FB] www.facebook.com');
+      expect(report.notifyMessage).not.toContain('等共');
     });
   });
 });

@@ -34,6 +34,7 @@ import {
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
   createOneShotWaiter,
+  isUnavailableProfilePage,
 } from '../scripts/utils';
 
 describe('scripts/utils', () => {
@@ -586,6 +587,43 @@ describe('scripts/utils', () => {
       const waiter2 = createOneShotWaiter<string>();
       waiter2.cancel();
       await expect(waiter2.wait(500)).resolves.toBeNull();
+    });
+  });
+
+  describe('isUnavailableProfilePage', () => {
+    it('detects Chinese and English unavailable profile pages across FB, IG, and Threads when no content exists', () => {
+      const samples = [
+        '目前無法查看此內容\n會發生這種情況，通常是因為擁有者僅與一小群用戶分享內容',
+        '此頁面目前無法使用',
+        '很抱歉，此頁面無法使用。',
+        '頁面無法顯示',
+        "This content isn't available right now",
+        "This Page Isn't Available",
+        "Sorry, this page isn't available.",
+        "This page isn't available",
+        "Profile isn't available",
+      ];
+      for (const bodyText of samples) {
+        expect(isUnavailableProfilePage({ bodyText, hasContent: false })).toBe(true);
+      }
+    });
+
+    it('never false-positives when real page content exists (e.g. a shared deleted post inside a normal feed)', () => {
+      expect(
+        isUnavailableProfilePage({
+          bodyText: 'KOL 貼文分享了一則連結：目前無法查看此內容',
+          hasContent: true,
+        })
+      ).toBe(false);
+    });
+
+    it('returns false for normal pages or empty accounts without unavailable banners', () => {
+      expect(
+        isUnavailableProfilePage({
+          bodyText: '尚無貼文 No Posts Yet',
+          hasContent: false,
+        })
+      ).toBe(false);
     });
   });
 });
