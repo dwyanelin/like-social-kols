@@ -13,6 +13,8 @@
     "setup:launchd": "tsx scripts/setupLaunchd.ts",
     "sync-secrets": "tsx scripts/syncSecrets.ts",
     "login-social": "tsx scripts/login.ts",
+    "login:meta": "tsx scripts/login.ts meta",
+    "login:yt": "tsx scripts/login.ts yt",
     "auth:yt": "tsx scripts/youtubeAuth.ts",
     "like:fb": "tsx scripts/facebook.ts",
     "like:yt": "tsx scripts/youtube.ts",

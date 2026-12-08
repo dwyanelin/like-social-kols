@@ -1,6 +1,7 @@
 node_modules/
 .pnpm-store/
 .chrome-profile/
+.chrome-profile-yt/
 .env
 logs/
 coverage/

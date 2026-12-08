@@ -4,7 +4,7 @@ import autoLikeYouTube from './scripts/youtube';
 import { autoLikeYouTubeViaApi, hasYouTubeApiCredentials } from './scripts/youtubeApi';
 import autoLikeInstagram from './scripts/instagram';
 import autoLikeThreads from './scripts/threads';
-import { ensureBrowserProfile, parseUrls, PROFILE_DIR } from './scripts/utils';
+import { ensureBrowserProfile, parseUrls, PROFILE_DIR, YT_PROFILE_DIR } from './scripts/utils';
 import { syncYouTubeSecretsToGitHub } from './scripts/syncSecrets';
 import { consumeOneTimeRerunSkips } from './scripts/checkRunHealth';
 import { resolveTodayMetaResumePlan } from './scripts/resumeProgress';
@@ -89,8 +89,8 @@ export async function main(options: MainOptions = {}): Promise<void> {
     }
   }
 
-  const needsBrowserSession =
-    runFb || runIg || runThreads || (ytUrls.length > 0 && !hasYouTubeApiCredentials());
+  const needsMetaBrowser = runFb || runIg || runThreads;
+  const needsYtBrowser = ytUrls.length > 0 && !hasYouTubeApiCredentials();
 
   console.log(
     `📋 目標總覽: FB ${fbUrls.length} 個 | ` +
@@ -99,12 +99,20 @@ export async function main(options: MainOptions = {}): Promise<void> {
     `Threads ${threadsUrls.length} 個`
   );
 
-  if (needsBrowserSession) {
-    if (!ensureBrowserProfile()) {
+  if (needsMetaBrowser) {
+    if (!ensureBrowserProfile(PROFILE_DIR)) {
       process.exitCode = 1;
       return;
     }
-    console.log(`🧩 使用持久化 Chrome Profile (${PROFILE_DIR}/)，單視窗依序執行瀏覽器任務。`);
+    console.log(`🧩 Meta 使用持久化 Chrome Profile (${PROFILE_DIR}/)，單視窗依序執行瀏覽器任務。`);
+  }
+
+  if (needsYtBrowser) {
+    if (!ensureBrowserProfile(YT_PROFILE_DIR)) {
+      process.exitCode = 1;
+      return;
+    }
+    console.log(`🧩 YouTube 瀏覽器模式使用獨立 Chrome Profile (${YT_PROFILE_DIR}/)。`);
   }
 
   // 嚴格單視窗依序執行：Facebook → Instagram → Threads（→ YouTube），
