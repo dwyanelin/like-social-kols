@@ -201,7 +201,6 @@ export async function autoLikeThreads({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [Threads] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      recordDailyPlatformProgress('threads', uIdx + 1, urls.length);
 
       try {
         await gotoWithRetry(page, targetUrl);
@@ -228,11 +227,9 @@ export async function autoLikeThreads({
           console.warn(
             `[${formatLogTimestamp()}] ⚠️ [Threads] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
           );
-          if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-            recordDailyPlatformProgress('threads', urls.length, urls.length, {
-              completedAll: true,
-            });
-          }
+          recordDailyPlatformProgress('threads', uIdx + 1, urls.length, {
+            targetCompleted: true,
+          });
           continue;
         }
 
@@ -267,6 +264,9 @@ export async function autoLikeThreads({
             console.warn(
               `[${formatLogTimestamp()}] ⚠️ [Threads] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
             );
+            recordDailyPlatformProgress('threads', uIdx + 1, urls.length, {
+              targetCompleted: true,
+            });
             continue;
           }
           if (homeVerdict === 'inconclusive') {
@@ -312,6 +312,9 @@ export async function autoLikeThreads({
           process.exitCode = 1;
           break;
         }
+
+      // 確認目標頁面成功載入且通過登入檢查後才記錄目前目標進度（避免斷網載入失敗時誤推進進度）
+      recordDailyPlatformProgress('threads', uIdx + 1, urls.length);
 
         await page
           .waitForSelector('div[data-pressable-container="true"]', { timeout: 5000 })
@@ -509,8 +512,8 @@ export async function autoLikeThreads({
         );
       }
 
-      if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-        recordDailyPlatformProgress('threads', urls.length, urls.length, { completedAll: true });
+      if (!rateLimitedAbort && totalSessionClicks < sessionCap) {
+        recordDailyPlatformProgress('threads', uIdx + 1, urls.length, { targetCompleted: true });
       }
       } catch (targetErr) {
         if (isBrowserClosedError(targetErr)) {
