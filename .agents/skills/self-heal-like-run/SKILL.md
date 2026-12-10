@@ -39,7 +39,7 @@ When triggered automatically by the `like-kols-self-healer` sidecar (or manually
 5. If `scripts/setupLaunchd.ts` was modified, reload launchd while today's stamp is still present (`pnpm setup:launchd && plutil -lint ~/Library/LaunchAgents/com.dwyanelin.like-social-kols.plist`).
 6. Commit, push, create a GitHub PR with a clear Traditional Chinese summary, merge it into `main` (`gh pr merge --merge --delete-branch`), and fast-forward local `main` (`git checkout main && git pull --ff-only`).
 
-## Step 4: Conditional Smart Re-Run (Strict 1-Per-Day Circuit Breaker + Partial Skip)
+## Step 4: Conditional Smart Recovery Re-Run (Strict 1-Per-Day Circuit Breaker + Target-Level Resume)
 
 When `shouldRerunAfterFix` is `true` (significant targets were missed on at least one platform, and the issue was either fixed or a transient network outage that has now recovered):
 
@@ -49,8 +49,8 @@ When `shouldRerunAfterFix` is `true` (significant targets were missed on at leas
    ```
 2. What `pnpm prepare:rerun` enforces automatically in code:
    - Refuses to run if `logs/.launchd.lock` exists or if the target day's circuit breaker in `logs/last-auto-heal-date.txt` has already been used (hard **1-per-day** circuit breaker).
-   - **Same-day failure (`report.date === today`)**: Writes today's `YYYY-MM-DD` into `logs/last-auto-heal-date.txt`, writes `completedPlatforms` into `logs/one-time-skip-platforms.json` so `index.ts` automatically skips already-completed platforms on this recovery run, and clears `logs/last-success-date.txt` and `logs/last-run-ts.txt` so `launchd` picks up the recovery run within 60 seconds.
-   - **Cross-day failure (`report.date < today`)**: If today has not run yet and yesterday's run was `mostlyIncomplete`, lifts only yesterday's 20-hour cooldown (`logs/last-run-ts.txt`) so today starts its normal full first run immediately, and stamps `report.date` (NOT `today`) into `logs/last-auto-heal-date.txt` so today's own 1-per-day rerun quota stays intact. If today already ran or yesterday was not `mostlyIncomplete`, refuses to trigger.
+   - **Same-day failure (`report.date === today`)**: Writes today's `YYYY-MM-DD` into `logs/last-auto-heal-date.txt`, writes `logs/one-time-recovery.json` (`resume: true`, `skipPlatforms: completedPlatforms`, `forceRestartPlatforms: zeroScanPlatforms`) so `index.ts` automatically skips already-completed or safety-capped platforms, restarts selector-broken platforms from target #1, and resumes interrupted platforms right from their exact target breakpoint via `resumeProgress`, then clears `logs/last-success-date.txt` and `logs/last-run-ts.txt` so `launchd` picks up the recovery run within 60 seconds.
+   - **Cross-day failure (`report.date < today`)**: If today has not run yet and yesterday's run was `mostlyIncomplete`, clears any stale `logs/one-time-recovery.json` and lifts only yesterday's 20-hour cooldown (`logs/last-run-ts.txt`) so today starts its normal full first run immediately, and stamps `report.date` (NOT `today`) into `logs/last-auto-heal-date.txt` so today's own 1-per-day rerun quota stays intact. If today already ran or yesterday was not `mostlyIncomplete`, refuses to trigger.
 
 ## Step 5: Report to User
 

@@ -148,7 +148,6 @@ export async function autoLikeInstagram({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [IG] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      recordDailyPlatformProgress('instagram', uIdx + 1, urls.length);
 
       try {
         await gotoWithRetry(page, targetUrl);
@@ -200,6 +199,9 @@ export async function autoLikeInstagram({
             console.warn(
               `[${formatLogTimestamp()}] ⚠️ [IG] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
             );
+            recordDailyPlatformProgress('instagram', uIdx + 1, urls.length, {
+              targetCompleted: true,
+            });
             continue;
           }
           if (homeVerdict === 'inconclusive') {
@@ -234,14 +236,15 @@ export async function autoLikeInstagram({
             console.warn(
               `[${formatLogTimestamp()}] ⚠️ [IG] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
             );
-            if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-              recordDailyPlatformProgress('instagram', urls.length, urls.length, {
-                completedAll: true,
-              });
-            }
+            recordDailyPlatformProgress('instagram', uIdx + 1, urls.length, {
+              targetCompleted: true,
+            });
             continue;
           }
         }
+
+      // 確認目標頁面成功載入且通過登入檢查後才記錄目前目標進度（避免斷網載入失敗時誤推進進度）
+      recordDailyPlatformProgress('instagram', uIdx + 1, urls.length);
 
       const seenHrefs = new Set<string>();
       let clickCount = 0;
@@ -515,8 +518,8 @@ export async function autoLikeInstagram({
         );
       }
 
-      if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-        recordDailyPlatformProgress('instagram', urls.length, urls.length, { completedAll: true });
+      if (!rateLimitedAbort && totalSessionClicks < sessionCap) {
+        recordDailyPlatformProgress('instagram', uIdx + 1, urls.length, { targetCompleted: true });
       }
       } catch (targetErr) {
         if (isBrowserClosedError(targetErr)) {

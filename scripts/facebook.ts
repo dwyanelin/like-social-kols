@@ -158,7 +158,6 @@ export async function autoLikeFacebook({
 
       const targetUrl = urls[uIdx];
       console.log(`\n➡️ [FB] 目前目標 (${uIdx + 1}/${urls.length}): ${targetUrl}`);
-      recordDailyPlatformProgress('facebook', uIdx + 1, urls.length);
 
       try {
         await gotoWithRetry(page, targetUrl);
@@ -209,6 +208,9 @@ export async function autoLikeFacebook({
             console.warn(
               `[${formatLogTimestamp()}] ⚠️ [FB] 目標頁面無法顯示或未載入導覽列，經首頁確認登入狀態仍有效，略過此目標: ${targetUrl}`
             );
+            recordDailyPlatformProgress('facebook', uIdx + 1, urls.length, {
+              targetCompleted: true,
+            });
             continue;
           }
           if (homeVerdict === 'inconclusive') {
@@ -242,14 +244,15 @@ export async function autoLikeFacebook({
             console.warn(
               `[${formatLogTimestamp()}] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: ${targetUrl}`
             );
-            if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-              recordDailyPlatformProgress('facebook', urls.length, urls.length, {
-                completedAll: true,
-              });
-            }
+            recordDailyPlatformProgress('facebook', uIdx + 1, urls.length, {
+              targetCompleted: true,
+            });
             continue;
           }
         }
+
+      // 確認目標頁面成功載入且通過登入檢查後才記錄目前目標進度（避免斷網載入失敗時誤推進進度）
+      recordDailyPlatformProgress('facebook', uIdx + 1, urls.length);
 
       let clickCount = 0;
       let validPostLikeCount = 0;
@@ -404,8 +407,8 @@ export async function autoLikeFacebook({
         );
       }
 
-      if (uIdx === urls.length - 1 && !rateLimitedAbort && totalSessionClicks < sessionCap) {
-        recordDailyPlatformProgress('facebook', urls.length, urls.length, { completedAll: true });
+      if (!rateLimitedAbort && totalSessionClicks < sessionCap) {
+        recordDailyPlatformProgress('facebook', uIdx + 1, urls.length, { targetCompleted: true });
       }
       } catch (targetErr) {
         if (isBrowserClosedError(targetErr)) {
