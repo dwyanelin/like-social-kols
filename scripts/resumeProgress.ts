@@ -7,6 +7,8 @@ export const DAILY_PROGRESS_FILE = 'daily-progress.json';
 
 export interface PlatformDailyProgress {
   lastVisitedIndex: number;
+  /** 下次續跑應開始的 1-based 目標編號（目標已完成則為 lastVisitedIndex + 1；若於目標中途停止則為 lastVisitedIndex） */
+  nextStartIndex?: number;
   totalTargets: number;
   completedAll: boolean;
 }
@@ -41,8 +43,8 @@ const META_LOG_SPEC: Record<
 };
 
 /**
- * 從當日日誌檔（包含當日所有執行區段）解析各 Meta 平台今天最遠跑到的目標編號，
- * 以及該平台是否已完整跑完最後一個目標且未觸發上限或異常中止。
+ * 從當日日誌檔（包含當日所有執行區段）解析各 Meta 平台今天最遠有效進度，
+ * 排除載入逾時／網路瞬斷等失敗目標，並判斷該平台是否已完整跑完最後一個目標且未觸發上限或異常中止。
  */
 export function parseDailyLogProgress(
   fullLog: string
@@ -53,43 +55,76 @@ export function parseDailyLogProgress(
     [MetaPlatformKey, { tag: 'FB' | 'IG' | 'Threads'; label: string }]
   >) {
     const targetRe = new RegExp(`➡️ \\[${spec.tag}\\] 目前目標 \\((\\d+)\\/(\\d+)\\):`, 'g');
-    let maxVisited = 0;
-    let totalAtMax = 0;
-    let lastMatchEndAtMax = -1;
+    const occurrences: Array<{
+      visited: number;
+      total: number;
+      matchStart: number;
+      matchEnd: number;
+    }> = [];
 
     let match: RegExpExecArray | null;
     while ((match = targetRe.exec(fullLog)) !== null) {
-      const visited = parseInt(match[1], 10);
-      const total = parseInt(match[2], 10);
-      if (visited >= maxVisited) {
-        maxVisited = visited;
-        totalAtMax = total;
-        lastMatchEndAtMax = match.index + match[0].length;
-      }
+      occurrences.push({
+        visited: parseInt(match[1], 10),
+        total: parseInt(match[2], 10),
+        matchStart: match.index,
+        matchEnd: match.index + match[0].length,
+      });
     }
 
-    if (maxVisited === 0) continue;
-
+    let maxNextStart = 0;
+    let maxVisited = 0;
+    let totalAtMax = 0;
     let completedAll = false;
-    if (totalAtMax > 0 && maxVisited === totalAtMax && lastMatchEndAtMax >= 0) {
-      const rest = fullLog.slice(lastMatchEndAtMax);
-      const endBannerMatch = rest.match(new RegExp(`✅ ${spec.label} 任務結束`));
-      const tail = endBannerMatch && endBannerMatch.index !== undefined
-        ? rest.slice(0, endBannerMatch.index)
-        : rest;
+    const endBannerRe = new RegExp(`✅ ${spec.label} 任務結束`);
 
-      const hasSummary = tail.includes(`📊 [${spec.tag}] 總結本次目標執行:`);
+    for (let i = 0; i < occurrences.length; i++) {
+      const curr = occurrences[i];
+      const nextStart = i + 1 < occurrences.length ? occurrences[i + 1].matchStart : fullLog.length;
+      const rawBlock = fullLog.slice(curr.matchEnd, nextStart);
+      const endBannerMatch = rawBlock.match(endBannerRe);
+      const block =
+        endBannerMatch && endBannerMatch.index !== undefined
+          ? rawBlock.slice(0, endBannerMatch.index)
+          : rawBlock;
+
+      // 若該目標因網路瞬斷、導覽逾時或處理錯誤被略過，不應往前推進進度（避免續跑時漏掉這些失敗目標）
+      const failedToLoad =
+        block.includes(`⚠️ [${spec.tag}] 目標載入逾時或網路瞬斷`) ||
+        block.includes(`⚠️ [${spec.tag}] 處理目標時發生錯誤`);
+      if (failedToLoad) continue;
+
       const hitCapOrAbort =
-        tail.includes(`🛡️ [${spec.tag}] 已達單次執行安全按讚上限`) ||
-        tail.includes(`🛑 [${spec.tag}]`) ||
-        tail.includes(`🚫 [${spec.tag}]`) ||
-        tail.includes(`❌ ${spec.label} 腳本發生錯誤`);
+        block.includes(`🛡️ [${spec.tag}] 已達單次執行安全按讚上限`) ||
+        block.includes(`🛑 [${spec.tag}]`) ||
+        block.includes(`🚫 [${spec.tag}]`) ||
+        block.includes(`❌ ${spec.label} 腳本發生錯誤`);
 
-      completedAll = hasSummary && !hitCapOrAbort;
+      const hasCleanFinish =
+        block.includes(`📊 [${spec.tag}] 總結本次目標執行:`) ||
+        block.includes(`⚠️ [${spec.tag}] 目標頁面無法查看`) ||
+        block.includes(`⚠️ [${spec.tag}] 目標頁面無法顯示或未載入導覽列`);
+
+      const targetDone = hasCleanFinish && !hitCapOrAbort;
+      const candidateNextStart = targetDone ? curr.visited + 1 : curr.visited;
+      const candidateCompletedAll = targetDone && curr.total > 0 && curr.visited >= curr.total;
+
+      if (
+        candidateNextStart > maxNextStart ||
+        (candidateNextStart === maxNextStart && candidateCompletedAll && !completedAll)
+      ) {
+        maxNextStart = candidateNextStart;
+        totalAtMax = curr.total;
+        completedAll = candidateCompletedAll;
+      }
+      maxVisited = Math.max(maxVisited, curr.visited);
     }
+
+    if (maxNextStart === 0) continue;
 
     result[key] = {
       lastVisitedIndex: maxVisited,
+      nextStartIndex: maxNextStart,
       totalTargets: totalAtMax,
       completedAll,
     };
@@ -124,16 +159,26 @@ export function readTodayProgressFile(
 }
 
 /**
- * 即時更新某平台今日的進度（在開始造訪每個目標，以及完整跑完所有目標時呼叫）。
+ * 即時更新某平台今日的進度（在目標頁面成功載入並開始處理、以及目標完整處理完畢時呼叫）。
  * 僅向前推進（不會把今天較大的進度覆蓋成較小的編號），且寫入失敗不影響主流程。
  */
 export function recordDailyPlatformProgress(
   platform: MetaPlatformKey,
   visitedIndex: number,
   totalTargets: number,
-  options: { completedAll?: boolean; logDir?: string; now?: Date } = {}
+  options: {
+    completedAll?: boolean;
+    targetCompleted?: boolean;
+    logDir?: string;
+    now?: Date;
+  } = {}
 ): void {
-  const { completedAll = false, logDir = 'logs', now = new Date() } = options;
+  const {
+    completedAll = false,
+    targetCompleted = false,
+    logDir = 'logs',
+    now = new Date(),
+  } = options;
   const today = formatLogTimestamp(now).slice(0, 10);
   const filePath = path.join(logDir, DAILY_PROGRESS_FILE);
 
@@ -146,12 +191,20 @@ export function recordDailyPlatformProgress(
 
     const prev = platforms[platform];
     const prevVisited = prev?.lastVisitedIndex ?? 0;
+    const prevNextStart =
+      prev?.nextStartIndex ?? (prev ? (prev.completedAll ? prev.lastVisitedIndex + 1 : prev.lastVisitedIndex) : 0);
+    const incomingNextStart = completedAll || targetCompleted ? visitedIndex + 1 : visitedIndex;
+
     const nextVisited = Math.max(prevVisited, visitedIndex);
+    const nextStartIndex = Math.max(prevNextStart, incomingNextStart);
+    const isCompletedAll = completedAll || (targetCompleted && visitedIndex >= totalTargets);
     const nextCompletedAll =
-      completedAll || (prev?.completedAll === true && nextVisited >= totalTargets);
+      isCompletedAll ||
+      (prev?.completedAll === true && nextVisited >= totalTargets && nextStartIndex > totalTargets);
 
     platforms[platform] = {
       lastVisitedIndex: nextVisited,
+      nextStartIndex,
       totalTargets,
       completedAll: nextCompletedAll,
     };
@@ -171,7 +224,7 @@ export function recordDailyPlatformProgress(
  * 雙來源合併解析今日 Meta 三平台的續跑計畫：
  * 1. 讀取結構化進度檔 logs/daily-progress.json（涵蓋手動執行、重複續跑、Ctrl+C 中斷）
  * 2. 讀取今日 launchd 日誌 logs/launchd-YYYY-MM-DD.log（涵蓋排程執行與舊版尚未產生進度檔的紀錄）
- * 兩者取最遠進度，決定每個平台應該從哪個 1-based 目標編號開始，或今日已全部跑完直接跳過。
+ * 兩者取最遠有效進度，決定每個平台應該從哪個 1-based 目標編號開始，或今日已全部跑完直接跳過。
  */
 export function resolveTodayMetaResumePlan(options: {
   targets: Record<MetaPlatformKey, number>;
@@ -190,6 +243,11 @@ export function resolveTodayMetaResumePlan(options: {
   let hasAnyProgressToday = false;
   const decisions = {} as Record<MetaPlatformKey, PlatformResumeDecision>;
 
+  const getNextStart = (progress?: PlatformDailyProgress): number => {
+    if (!progress) return 0;
+    return progress.nextStartIndex ?? (progress.completedAll ? progress.lastVisitedIndex + 1 : progress.lastVisitedIndex);
+  };
+
   for (const key of ['facebook', 'instagram', 'threads'] as MetaPlatformKey[]) {
     const total = targets[key];
     if (total <= 0) {
@@ -205,20 +263,21 @@ export function resolveTodayMetaResumePlan(options: {
 
     const fromFile = fileState?.platforms[key];
     const fromLog = logProgress[key];
-    const fileVisited = fromFile?.lastVisitedIndex ?? 0;
-    const logVisited = fromLog?.lastVisitedIndex ?? 0;
-    const maxVisited = Math.max(fileVisited, logVisited);
+    const fileNextStart = getNextStart(fromFile);
+    const logNextStart = getNextStart(fromLog);
+    const maxNextStart = Math.max(fileNextStart, logNextStart);
+    const maxVisited = Math.max(fromFile?.lastVisitedIndex ?? 0, fromLog?.lastVisitedIndex ?? 0);
 
-    if (maxVisited > 0) {
+    if (maxNextStart > 0) {
       hasAnyProgressToday = true;
     }
 
     // 判斷兩來源中到達最遠進度的那一方是否標記為已完整跑完
     const completedAllAtMax =
-      (fromFile?.completedAll === true && fileVisited === maxVisited) ||
-      (fromLog?.completedAll === true && logVisited === maxVisited);
+      (fromFile?.completedAll === true && fileNextStart === maxNextStart) ||
+      (fromLog?.completedAll === true && logNextStart === maxNextStart);
 
-    if (maxVisited === 0) {
+    if (maxNextStart === 0) {
       decisions[key] = {
         platform: key,
         totalTargets: total,
@@ -244,13 +303,13 @@ export function resolveTodayMetaResumePlan(options: {
         reason: `前 ${maxVisited} 個今日已跑完，從新增的第 ${nextIndex}/${total} 個目標開始（尚餘 ${total - nextIndex + 1} 個）`,
       };
     } else {
-      const resumeAt = Math.min(maxVisited, total);
+      const resumeAt = Math.min(maxNextStart, total);
       decisions[key] = {
         platform: key,
         totalTargets: total,
         startIndex: resumeAt,
         skip: false,
-        reason: `從今日最後造訪的第 ${resumeAt}/${total} 個目標繼續（尚餘 ${total - resumeAt + 1} 個）`,
+        reason: `從今日進度第 ${resumeAt}/${total} 個目標繼續（尚餘 ${total - resumeAt + 1} 個）`,
       };
     }
   }
