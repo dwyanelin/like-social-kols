@@ -12,13 +12,13 @@ vi.mock('child_process', () => ({
 }));
 
 import {
-  ONE_TIME_SKIP_FILE,
+  ONE_TIME_RECOVERY_FILE,
   extractLatestRunSegment,
   extractUnavailableTargets,
   analyzeRunLog,
   sendMacNotification,
   parseCliArgs,
-  consumeOneTimeRerunSkips,
+  consumeOneTimeRecoveryDirective,
   prepareOneTimeRerun,
   runHealthCheck,
 } from '../scripts/checkRunHealth';
@@ -189,9 +189,19 @@ describe('scripts/checkRunHealth', () => {
       expect(alreadyUsed.shouldRerunAfterFix).toBe(false);
     });
 
-    it('detects silent DOM selector breakage when >= 5 targets are visited with 0 scanned items', () => {
+    it('detects silent DOM selector breakage when >= 5 targets are visited in segment with 0 scanned items', () => {
       const log = [
         '🚀 [11/30/2026, 2:32:55 PM] 開始執行自動按讚...',
+        '➡️ [FB] 目前目標 (1/6): https://www.facebook.com/one',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 0',
+        '➡️ [FB] 目前目標 (2/6): https://www.facebook.com/two',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 0',
+        '➡️ [FB] 目前目標 (3/6): https://www.facebook.com/three',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 0',
+        '➡️ [FB] 目前目標 (4/6): https://www.facebook.com/four',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 0',
+        '➡️ [FB] 目前目標 (5/6): https://www.facebook.com/five',
+        '   - 累計掃描到的讚物件 (含留言，不重複): 0',
         '➡️ [FB] 目前目標 (6/6): https://www.facebook.com/six',
         '   - 累計掃描到的讚物件 (含留言，不重複): 0',
         '✅ Facebook 任務結束 (本次執行共成功按讚 0 則)',
@@ -205,8 +215,34 @@ describe('scripts/checkRunHealth', () => {
         now: fixedNow,
       });
       expect(report.classification).toBe('needs_agent_heal');
+      expect(report.zeroScanPlatforms).toEqual(['facebook']);
       expect(report.anomalies.some(a => a.includes('疑似選擇器失效'))).toBe(true);
       expect(report.shouldRerunAfterFix).toBe(true);
+    });
+
+    it('does not false-positive selector breakage when a resumed run only visits < 5 remaining targets with 0 items', () => {
+      const log = [
+        '🚀 [11/30/2026, 4:00:00 PM] 開始執行自動按讚（自癒智慧續跑模式）...',
+        '📋 目標總覽: FB 0 個 | YT 0 個 | IG 89 個 | Threads 0 個',
+        '➡️ [IG] 目前目標 (88/89): https://www.instagram.com/private1/',
+        '   - 累計掃描到的貼文 (不重複): 0',
+        '➡️ [IG] 目前目標 (89/89): https://www.instagram.com/private2/',
+        '   - 累計掃描到的貼文 (不重複): 0',
+        '✅ Instagram 任務結束 (本次執行共成功按讚 0 則)',
+      ].join('\n');
+
+      const report = analyzeRunLog(log, {
+        exitCode: 0,
+        date: '2026-11-30',
+        logFile: '/tmp/launchd-2026-11-30.log',
+        autoHealAlreadyUsedToday: true,
+        now: fixedNow,
+      });
+      expect(report.classification).toBe('healthy');
+      expect(report.zeroScanPlatforms).toEqual([]);
+      expect(report.platforms.instagram.visitedTargets).toBe(89);
+      expect(report.platforms.instagram.visitedCountInSegment).toBe(2);
+      expect(report.platforms.facebook.totalTargets).toBe(0);
     });
 
     it('handles non-zero exitCode even without explicit log markers', () => {
@@ -251,40 +287,50 @@ describe('scripts/checkRunHealth', () => {
     });
   });
 
-  describe('consumeOneTimeRerunSkips & prepareOneTimeRerun', () => {
-    it('consumes one-time skip file once for matching date and deletes it immediately', () => {
-      const skipPath = path.join(tmpDir, ONE_TIME_SKIP_FILE);
+  describe('consumeOneTimeRecoveryDirective & prepareOneTimeRerun', () => {
+    it('consumes one-time recovery directive once for matching date and deletes it immediately', () => {
+      const recoveryPath = path.join(tmpDir, ONE_TIME_RECOVERY_FILE);
       fs.writeFileSync(
-        skipPath,
-        JSON.stringify({ date: '2026-11-30', skip: ['facebook', 'instagram'] }),
+        recoveryPath,
+        JSON.stringify({
+          date: '2026-11-30',
+          resume: true,
+          skipPlatforms: ['facebook'],
+          forceRestartPlatforms: ['instagram'],
+        }),
         'utf8'
       );
 
-      const first = consumeOneTimeRerunSkips(tmpDir, '2026-11-30');
-      expect(Array.from(first)).toEqual(['facebook', 'instagram']);
-      expect(fs.existsSync(skipPath)).toBe(false);
+      const first = consumeOneTimeRecoveryDirective(tmpDir, '2026-11-30');
+      expect(first).toEqual({
+        date: '2026-11-30',
+        resume: true,
+        skipPlatforms: ['facebook'],
+        forceRestartPlatforms: ['instagram'],
+      });
+      expect(fs.existsSync(recoveryPath)).toBe(false);
 
-      // Second call returns empty because file was atomically consumed
-      const second = consumeOneTimeRerunSkips(tmpDir, '2026-11-30');
-      expect(second.size).toBe(0);
+      // Second call returns null because file was atomically consumed
+      const second = consumeOneTimeRecoveryDirective(tmpDir, '2026-11-30');
+      expect(second).toBeNull();
     });
 
-    it('ignores stale date or corrupt skip file and cleans it up', () => {
-      const skipPath = path.join(tmpDir, ONE_TIME_SKIP_FILE);
+    it('ignores stale date or corrupt recovery file and cleans it up', () => {
+      const recoveryPath = path.join(tmpDir, ONE_TIME_RECOVERY_FILE);
       fs.writeFileSync(
-        skipPath,
-        JSON.stringify({ date: '2026-11-29', skip: ['facebook'] }),
+        recoveryPath,
+        JSON.stringify({ date: '2026-11-29', resume: true, skipPlatforms: ['facebook'] }),
         'utf8'
       );
-      expect(consumeOneTimeRerunSkips(tmpDir, '2026-11-30').size).toBe(0);
-      expect(fs.existsSync(skipPath)).toBe(false);
+      expect(consumeOneTimeRecoveryDirective(tmpDir, '2026-11-30')).toBeNull();
+      expect(fs.existsSync(recoveryPath)).toBe(false);
 
-      fs.writeFileSync(skipPath, '{broken json', 'utf8');
-      expect(consumeOneTimeRerunSkips(tmpDir, '2026-11-30').size).toBe(0);
-      expect(fs.existsSync(skipPath)).toBe(false);
+      fs.writeFileSync(recoveryPath, '{broken json', 'utf8');
+      expect(consumeOneTimeRecoveryDirective(tmpDir, '2026-11-30')).toBeNull();
+      expect(fs.existsSync(recoveryPath)).toBe(false);
     });
 
-    it('prepares partial rerun once per day, writes skip list for completed platforms, and blocks second attempt', () => {
+    it('prepares smart recovery once per day with skip/resume/forceRestart split and blocks second attempt', () => {
       const fixedNow = new Date(2026, 10, 30, 16, 0, 0);
       fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-11-30\n', 'utf8');
       fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796000000\n', 'utf8');
@@ -292,8 +338,9 @@ describe('scripts/checkRunHealth', () => {
         path.join(tmpDir, 'last-dispatched-heal.json'),
         JSON.stringify({
           date: '2026-11-30',
-          completedPlatforms: ['facebook', 'instagram'],
-          incompletePlatforms: ['threads'],
+          completedPlatforms: ['facebook'],
+          incompletePlatforms: ['instagram', 'threads'],
+          zeroScanPlatforms: ['instagram'],
         }),
         'utf8'
       );
@@ -303,14 +350,23 @@ describe('scripts/checkRunHealth', () => {
         triggered: true,
         mode: 'same_day_rerun',
         consumedTodayQuota: true,
-        skipPlatforms: ['facebook', 'instagram'],
-        rerunPlatforms: ['threads'],
+        skipPlatforms: ['facebook'],
+        resumePlatforms: ['threads'],
+        forceRestartPlatforms: ['instagram'],
       });
       expect(fs.existsSync(path.join(tmpDir, 'last-success-date.txt'))).toBe(false);
       expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(false);
       expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
         '2026-11-30'
       );
+      expect(
+        JSON.parse(fs.readFileSync(path.join(tmpDir, ONE_TIME_RECOVERY_FILE), 'utf8'))
+      ).toEqual({
+        date: '2026-11-30',
+        resume: true,
+        skipPlatforms: ['facebook'],
+        forceRestartPlatforms: ['instagram'],
+      });
 
       // Second attempt on same day is blocked by 1-per-day circuit breaker
       const second = prepareOneTimeRerun({ logDir: tmpDir, now: fixedNow });
@@ -324,8 +380,13 @@ describe('scripts/checkRunHealth', () => {
       fs.writeFileSync(path.join(tmpDir, 'last-success-date.txt'), '2026-12-06\n', 'utf8');
       fs.writeFileSync(path.join(tmpDir, 'last-run-ts.txt'), '1796548500\n', 'utf8');
       fs.writeFileSync(
-        path.join(tmpDir, ONE_TIME_SKIP_FILE),
-        JSON.stringify({ date: '2026-12-06', skip: ['facebook'] }),
+        path.join(tmpDir, ONE_TIME_RECOVERY_FILE),
+        JSON.stringify({
+          date: '2026-12-06',
+          resume: true,
+          skipPlatforms: ['facebook'],
+          forceRestartPlatforms: [],
+        }),
         'utf8'
       );
       fs.writeFileSync(
@@ -335,6 +396,7 @@ describe('scripts/checkRunHealth', () => {
           mostlyIncomplete: true,
           completedPlatforms: ['facebook'],
           incompletePlatforms: ['instagram', 'threads'],
+          zeroScanPlatforms: [],
         }),
         'utf8'
       );
@@ -345,11 +407,12 @@ describe('scripts/checkRunHealth', () => {
         mode: 'cross_day_unlock',
         consumedTodayQuota: false,
         skipPlatforms: [],
-        rerunPlatforms: [],
+        resumePlatforms: [],
+        forceRestartPlatforms: [],
       });
-      // Cooldown lock and stale skip file are cleared; yesterday's success date remains (< today)
+      // Cooldown lock and stale recovery file are cleared; yesterday's success date remains (< today)
       expect(fs.existsSync(path.join(tmpDir, 'last-run-ts.txt'))).toBe(false);
-      expect(fs.existsSync(path.join(tmpDir, ONE_TIME_SKIP_FILE))).toBe(false);
+      expect(fs.existsSync(path.join(tmpDir, ONE_TIME_RECOVERY_FILE))).toBe(false);
       expect(fs.readFileSync(path.join(tmpDir, 'last-success-date.txt'), 'utf8').trim()).toBe(
         '2026-12-06'
       );
@@ -373,6 +436,7 @@ describe('scripts/checkRunHealth', () => {
           mostlyIncomplete: true,
           completedPlatforms: ['facebook'],
           incompletePlatforms: ['instagram', 'threads'],
+          zeroScanPlatforms: [],
         }),
         'utf8'
       );
@@ -383,7 +447,8 @@ describe('scripts/checkRunHealth', () => {
         mode: 'same_day_rerun',
         consumedTodayQuota: true,
         skipPlatforms: ['facebook'],
-        rerunPlatforms: ['instagram', 'threads'],
+        resumePlatforms: ['instagram', 'threads'],
+        forceRestartPlatforms: [],
       });
       expect(fs.readFileSync(path.join(tmpDir, 'last-auto-heal-date.txt'), 'utf8').trim()).toBe(
         '2026-12-07'

@@ -9,7 +9,7 @@ const {
   autoLikeThreadsMock,
   ensureBrowserProfileMock,
   syncYouTubeSecretsToGitHubMock,
-  consumeOneTimeRerunSkipsMock,
+  consumeOneTimeRecoveryDirectiveMock,
   resolveTodayMetaResumePlanMock,
 } = vi.hoisted(() => ({
   autoLikeFacebookMock: vi.fn(),
@@ -20,7 +20,7 @@ const {
   autoLikeThreadsMock: vi.fn(),
   ensureBrowserProfileMock: vi.fn(),
   syncYouTubeSecretsToGitHubMock: vi.fn(),
-  consumeOneTimeRerunSkipsMock: vi.fn(),
+  consumeOneTimeRecoveryDirectiveMock: vi.fn(),
   resolveTodayMetaResumePlanMock: vi.fn(),
 }));
 
@@ -36,7 +36,7 @@ vi.mock('../scripts/syncSecrets', () => ({
   syncYouTubeSecretsToGitHub: syncYouTubeSecretsToGitHubMock,
 }));
 vi.mock('../scripts/checkRunHealth', () => ({
-  consumeOneTimeRerunSkips: consumeOneTimeRerunSkipsMock,
+  consumeOneTimeRecoveryDirective: consumeOneTimeRecoveryDirectiveMock,
 }));
 vi.mock('../scripts/resumeProgress', () => ({
   resolveTodayMetaResumePlan: resolveTodayMetaResumePlanMock,
@@ -79,7 +79,7 @@ describe('index.ts main orchestration', () => {
     autoLikeYouTubeViaApiMock.mockResolvedValue({ likedCount: 0, quotaExhausted: false, estimatedUnitsUsed: 0 });
     hasYouTubeApiCredentialsMock.mockReturnValue(false);
     ensureBrowserProfileMock.mockReturnValue(true);
-    consumeOneTimeRerunSkipsMock.mockReturnValue(new Set());
+    consumeOneTimeRecoveryDirectiveMock.mockReturnValue(null);
   });
 
   afterEach(() => {
@@ -199,17 +199,49 @@ describe('index.ts main orchestration', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('skips already-completed platforms during one-time smart recovery rerun', async () => {
-    process.env.FB_TARGET_URLS = 'https://fb.com/kol1';
-    process.env.IG_TARGET_URLS = 'https://ig.com/kol2';
-    process.env.THREADS_TARGET_URLS = 'https://threads.com/@kol3';
-    consumeOneTimeRerunSkipsMock.mockReturnValue(new Set(['facebook', 'instagram']));
+  it('applies one-time smart recovery directive: skips completed/capped, force-restarts zero-scan, and resumes incomplete platforms', async () => {
+    process.env.FB_TARGET_URLS = 'https://fb.com/1,https://fb.com/2';
+    process.env.IG_TARGET_URLS = 'https://ig.com/1,https://ig.com/2,https://ig.com/3';
+    process.env.THREADS_TARGET_URLS = 'https://threads.com/1,https://threads.com/2,https://threads.com/3';
+    process.env.SKIP_YOUTUBE = 'true';
 
+    consumeOneTimeRecoveryDirectiveMock.mockReturnValue({
+      date: '2026-12-10',
+      resume: true,
+      skipPlatforms: ['facebook'],
+      forceRestartPlatforms: ['instagram'],
+    });
+    resolveTodayMetaResumePlanMock.mockReturnValue({
+      date: '2026-12-10',
+      hasAnyProgressToday: true,
+      platforms: {
+        facebook: { platform: 'facebook', totalTargets: 0, startIndex: 1, skip: true, reason: 'skipped' },
+        // Even if daily-progress marked IG completedAll=true during selector outage, forceRestart overrides it!
+        instagram: { platform: 'instagram', totalTargets: 3, startIndex: 3, skip: true, reason: 'done' },
+        threads: { platform: 'threads', totalTargets: 3, startIndex: 2, skip: false, reason: 'from 2' },
+      },
+    });
+
+    const logSpy = vi.spyOn(console, 'log');
     await main();
 
     expect(autoLikeFacebookMock).not.toHaveBeenCalled();
-    expect(autoLikeInstagramMock).not.toHaveBeenCalled();
-    expect(autoLikeThreadsMock).toHaveBeenCalledOnce();
+    expect(autoLikeInstagramMock).toHaveBeenCalledWith({
+      urls: ['https://ig.com/1', 'https://ig.com/2', 'https://ig.com/3'],
+      maxScrolls: 30,
+      maxClicks: 120,
+      maxSessionClicks: 500,
+    });
+    expect(autoLikeThreadsMock).toHaveBeenCalledWith({
+      urls: ['https://threads.com/1', 'https://threads.com/2', 'https://threads.com/3'],
+      maxScrolls: 30,
+      maxClicks: 120,
+      maxSessionClicks: 500,
+      startIndex: 2,
+    });
+    expect(logSpy).toHaveBeenCalledWith(
+      '📋 目標總覽: FB 0 個 | YT 0 個 | IG 3 個 | Threads 3 個'
+    );
   });
 
   it('resumes Meta platforms from today progress and skips already-completed platforms when resume=true', async () => {
@@ -227,9 +259,10 @@ describe('index.ts main orchestration', () => {
       },
     });
 
+    const logSpy = vi.spyOn(console, 'log');
     await main({ resume: true });
 
-    expect(consumeOneTimeRerunSkipsMock).not.toHaveBeenCalled();
+    expect(consumeOneTimeRecoveryDirectiveMock).not.toHaveBeenCalled();
     expect(autoLikeFacebookMock).toHaveBeenCalledWith({
       urls: ['https://fb.com/1', 'https://fb.com/2'],
       maxScrolls: 30,
@@ -245,6 +278,10 @@ describe('index.ts main orchestration', () => {
       maxSessionClicks: 500,
       startIndex: 2,
     });
+    // Skipped platform (instagram) must log 0 in overview so health check doesn't flag it incomplete
+    expect(logSpy).toHaveBeenCalledWith(
+      '📋 目標總覽: FB 2 個 | YT 0 個 | IG 0 個 | Threads 2 個'
+    );
   });
 
   it('prints resume plan and exits without opening browser when resume=true and dryRun=true', async () => {
