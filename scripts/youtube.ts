@@ -20,6 +20,7 @@ import {
   type OneShotWaiter,
   type YouTubeLikeApiInspection,
 } from './utils';
+import { attachManualLogTee } from './manualLog';
 import 'dotenv/config';
 
 export interface YouTubeOptions {
@@ -485,6 +486,7 @@ export default autoLikeYouTube;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  attachManualLogTee({ commandName: 'like:yt' });
   let startIndex = 1;
   try {
     startIndex = parseStartIndexArg();

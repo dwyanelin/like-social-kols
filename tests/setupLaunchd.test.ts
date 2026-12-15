@@ -83,6 +83,7 @@ describe('scripts/setupLaunchd', () => {
       });
 
       expect(plist).toContain(`<string>${LABEL}</string>`);
+      expect(plist).toContain('<key>LAUNCHD_MANAGED</key>');
       expect(plist).toContain('<string>a &amp;&amp; b &gt; /dev/null &lt; /tmp/in</string>');
       expect(plist).toContain('<string>/repo/logs/launchd.log</string>');
     });
