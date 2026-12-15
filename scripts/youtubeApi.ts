@@ -1,4 +1,5 @@
 import { parseUrls, parseStartIndexArg, resolveStartOffset } from './utils';
+import { attachManualLogTee } from './manualLog';
 import 'dotenv/config';
 
 // YouTube 官方 API 模式：用 OAuth refresh token 換 access token 後呼叫 videos.rate。
@@ -343,6 +344,7 @@ export default autoLikeYouTubeViaApi;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  attachManualLogTee({ commandName: 'like:yt:api' });
   let startIndex = 1;
   try {
     startIndex = parseStartIndexArg();

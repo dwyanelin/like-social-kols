@@ -20,6 +20,7 @@ export default defineConfig({
         'scripts/setupLaunchd.ts',
         'scripts/checkRunHealth.ts',
         'scripts/resumeProgress.ts',
+        'scripts/manualLog.ts',
       ],
       thresholds: {
         statements: 90,

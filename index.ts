@@ -8,6 +8,7 @@ import { ensureBrowserProfile, parseUrls, PROFILE_DIR, YT_PROFILE_DIR } from './
 import { syncYouTubeSecretsToGitHub } from './scripts/syncSecrets';
 import { consumeOneTimeRecoveryDirective } from './scripts/checkRunHealth';
 import { resolveTodayMetaResumePlan } from './scripts/resumeProgress';
+import { attachManualLogTee } from './scripts/manualLog';
 
 export interface MainOptions {
   /** 是否依今日進度（daily-progress.json + 今日 launchd 日誌）從各平台最後造訪的目標續跑 */
@@ -194,5 +195,6 @@ export async function main(options: MainOptions = {}): Promise<void> {
 }
 
 if (require.main === module) {
+  attachManualLogTee({ commandName: 'start' });
   main();
 }

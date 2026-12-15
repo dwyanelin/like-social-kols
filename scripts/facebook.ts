@@ -22,6 +22,7 @@ import {
   type OneShotWaiter,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
+import { attachManualLogTee } from './manualLog';
 import 'dotenv/config';
 
 export interface FacebookOptions {
@@ -451,6 +452,7 @@ export default autoLikeFacebook;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  attachManualLogTee({ commandName: 'like:fb' });
   let startIndex = 1;
   try {
     startIndex = parseStartIndexArg();
