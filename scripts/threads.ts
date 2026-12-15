@@ -22,6 +22,7 @@ import {
   type OneShotWaiter,
 } from './utils';
 import { recordDailyPlatformProgress } from './resumeProgress';
+import { attachManualLogTee } from './manualLog';
 import 'dotenv/config';
 
 export interface ThreadsOptions {
@@ -556,6 +557,7 @@ export default autoLikeThreads;
 
 // 若直接執行此檔案
 if (require.main === module) {
+  attachManualLogTee({ commandName: 'like:threads' });
   let startIndex = 1;
   try {
     startIndex = parseStartIndexArg();

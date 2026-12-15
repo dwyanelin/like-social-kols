@@ -96,6 +96,8 @@ export function buildPlistContent(options: {
     <string>${userPath}</string>
     <key>SKIP_YOUTUBE</key>
     <string>true</string>
+    <key>LAUNCHD_MANAGED</key>
+    <string>true</string>
   </dict>
 
   <key>ProgramArguments</key>
