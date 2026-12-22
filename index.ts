@@ -4,7 +4,7 @@ import autoLikeYouTube from './scripts/youtube';
 import { autoLikeYouTubeViaApi, hasYouTubeApiCredentials } from './scripts/youtubeApi';
 import autoLikeInstagram from './scripts/instagram';
 import autoLikeThreads from './scripts/threads';
-import { ensureBrowserProfile, parseUrls, PROFILE_DIR, YT_PROFILE_DIR } from './scripts/utils';
+import { ensureBrowserProfile, openSessionSafely, parseUrls, PROFILE_DIR, YT_PROFILE_DIR } from './scripts/utils';
 import { syncYouTubeSecretsToGitHub } from './scripts/syncSecrets';
 import { consumeOneTimeRecoveryDirective } from './scripts/checkRunHealth';
 import { resolveTodayMetaResumePlan } from './scripts/resumeProgress';
@@ -138,7 +138,7 @@ export async function main(options: MainOptions = {}): Promise<void> {
       process.exitCode = 1;
       return;
     }
-    console.log(`🧩 Meta 使用持久化 Chrome Profile (${PROFILE_DIR}/)，單視窗依序執行瀏覽器任務。`);
+    console.log(`🧩 Meta 使用持久化 Chrome Profile (${PROFILE_DIR}/)，共用單一瀏覽器視窗依序執行任務。`);
   }
 
   if (needsYtBrowser) {
@@ -150,35 +150,63 @@ export async function main(options: MainOptions = {}): Promise<void> {
   }
 
   // 嚴格單視窗依序執行：Facebook → Instagram → Threads（→ YouTube），
-  // 確保永遠同一時間只開啟 1 個瀏覽器視窗、不共用鎖定衝突，也避免併發請求觸發 Meta 風控。
-  if (runFb) {
-    await autoLikeFacebook({
-      urls: fbUrls,
-      maxScrolls: 30,
-      maxClicks: 120,
-      maxSessionClicks: 500,
-      ...(fbStartIndex > 1 ? { startIndex: fbStartIndex } : {}),
-    });
-  }
+  // Meta 三平台共用同一個已開啟的 Chrome 視窗，避免切換平台時重複啟動瀏覽器跳到最上層搶焦點，
+  // 同時確保無併發鎖定衝突，也避免併發請求觸發 Meta 風控。
+  if (needsMetaBrowser) {
+    const metaSession = await openSessionSafely(PROFILE_DIR);
+    if (metaSession) {
+      const isMetaSessionClosed = () => metaSession.page?.isClosed?.() === true;
+      let abortedByClosedBrowser = false;
 
-  if (runIg) {
-    await autoLikeInstagram({
-      urls: igUrls,
-      maxScrolls: 30,
-      maxClicks: 120,
-      maxSessionClicks: 500,
-      ...(igStartIndex > 1 ? { startIndex: igStartIndex } : {}),
-    });
-  }
+      try {
+        if (runFb) {
+          await autoLikeFacebook({
+            urls: fbUrls,
+            maxScrolls: 30,
+            maxClicks: 120,
+            maxSessionClicks: 500,
+            session: metaSession,
+            ...(fbStartIndex > 1 ? { startIndex: fbStartIndex } : {}),
+          });
+        }
 
-  if (runThreads) {
-    await autoLikeThreads({
-      urls: threadsUrls,
-      maxScrolls: 30,
-      maxClicks: 120,
-      maxSessionClicks: 500,
-      ...(threadsStartIndex > 1 ? { startIndex: threadsStartIndex } : {}),
-    });
+        if (runIg) {
+          if (isMetaSessionClosed()) {
+            abortedByClosedBrowser = true;
+          } else {
+            await autoLikeInstagram({
+              urls: igUrls,
+              maxScrolls: 30,
+              maxClicks: 120,
+              maxSessionClicks: 500,
+              session: metaSession,
+              ...(igStartIndex > 1 ? { startIndex: igStartIndex } : {}),
+            });
+          }
+        }
+
+        if (runThreads && !abortedByClosedBrowser) {
+          if (isMetaSessionClosed()) {
+            abortedByClosedBrowser = true;
+          } else {
+            await autoLikeThreads({
+              urls: threadsUrls,
+              maxScrolls: 30,
+              maxClicks: 120,
+              maxSessionClicks: 500,
+              session: metaSession,
+              ...(threadsStartIndex > 1 ? { startIndex: threadsStartIndex } : {}),
+            });
+          }
+        }
+
+        if (abortedByClosedBrowser) {
+          console.warn('🛑 偵測到瀏覽器視窗已關閉，略過剩餘 Meta 平台任務。');
+        }
+      } finally {
+        await metaSession.close();
+      }
+    }
   }
 
   if (ytUrls.length > 0) {
