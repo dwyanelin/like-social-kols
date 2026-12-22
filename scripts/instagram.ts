@@ -1,3 +1,4 @@
+import type { Response } from 'playwright';
 import {
   openSessionSafely,
   ensureBrowserProfile,
@@ -19,6 +20,7 @@ import {
   inspectInstagramLikeApiResponse,
   evaluateInstagramLikeOutcome,
   createOneShotWaiter,
+  type BrowserSession,
   type InstagramLikeApiInspection,
   type OneShotWaiter,
 } from './utils';
@@ -38,6 +40,8 @@ export interface InstagramOptions {
   maxPosts?: number;
   /** 從第幾個目標開始執行（1-based，預設 1） */
   startIndex?: number;
+  /** 共用的外部瀏覽器 Session（由主流程傳入時不自行關閉，避免重複啟動 Chrome 搶焦點） */
+  session?: BrowserSession;
 }
 
 const IG_CHECKPOINT_URL_RE = /\/(challenge|accounts\/login|checkpoint|two_factor)\b/i;
@@ -69,6 +73,7 @@ export async function autoLikeInstagram({
   maxSessionClicks,
   maxPosts,
   startIndex = 1,
+  session: providedSession,
 }: InstagramOptions): Promise<void> {
   if (!urls || urls.length === 0) {
     console.log('ℹ️ 沒有 Instagram 目標 URL，跳過。');
@@ -91,13 +96,14 @@ export async function autoLikeInstagram({
     `🤖 啟動 Instagram 自動按讚，共 ${urls.length} 個目標${startNote} (每帳號最多捲動 ${maxScrolls} 次、按 ${effectiveMaxClicks} 讚；單次執行安全上限 ${sessionCap} 讚)...`
   );
 
-  const session = await openSessionSafely(PROFILE_DIR);
+  const ownsSession = !providedSession;
+  const session = providedSession ?? await openSessionSafely(PROFILE_DIR);
   if (!session) return;
   const { context, page } = session;
 
   // 純事件驅動監聽 Instagram 後端 GraphQL / REST 按讚回應：一收到成功或失敗即 0ms 喚醒，不再輪詢
   let activeLikeWaiter: OneShotWaiter<InstagramLikeApiInspection> | null = null;
-  page.on('response', async res => {
+  const onResponse = async (res: Response) => {
     try {
       if (!activeLikeWaiter || res.request().method() !== 'POST') return;
       const url = res.url();
@@ -117,7 +123,8 @@ export async function autoLikeInstagram({
     } catch {
       // 忽略讀取回應失敗
     }
-  });
+  };
+  page.on('response', onResponse);
 
   let totalSessionClicks = 0;
   let consecutiveBlockedClicks = 0;
@@ -554,7 +561,10 @@ export async function autoLikeInstagram({
     console.error('❌ Instagram 腳本發生錯誤:', error);
     process.exitCode = 1;
   } finally {
-    await session.close();
+    page.off('response', onResponse);
+    if (ownsSession) {
+      await session.close();
+    }
     console.log(`✅ Instagram 任務結束 (本次執行共成功按讚 ${totalSessionClicks} 則)`);
   }
 }
