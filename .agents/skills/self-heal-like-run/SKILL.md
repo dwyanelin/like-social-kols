@@ -28,7 +28,7 @@ When triggered automatically by the `like-kols-self-healer` sidecar (or manually
 
 ## Step 3: Fix, Test, Open PR & Merge
 
-1. Ensure working tree on `main` is clean (`git checkout main && git pull --ff-only`), then create a descriptive branch (`fix/auto-heal-<short-topic>`).
+1. Ensure working tree on `main` is clean (`git checkout main && git pull --ff-only --prune`), then create a descriptive branch (`fix/auto-heal-<short-topic>`).
 2. Implement the minimal, root-cause fix in `scripts/`.
 3. Add or update unit tests in `tests/` (if adding a core module, include it in `vitest.config.mts`).
 4. **Mandatory Verification Gate** (NEVER merge if either fails):
@@ -37,7 +37,7 @@ When triggered automatically by the `like-kols-self-healer` sidecar (or manually
    ```
    All tests and coverage thresholds (Statements/Functions/Lines >= 90%, Branches >= 85%) MUST pass.
 5. If `scripts/setupLaunchd.ts` was modified, reload launchd while today's stamp is still present (`pnpm setup:launchd && plutil -lint ~/Library/LaunchAgents/com.dwyanelin.like-social-kols.plist`).
-6. Commit, push, create a GitHub PR with a clear Traditional Chinese summary, merge it into `main` (`gh pr merge --merge --delete-branch`), and fast-forward local `main` (`git checkout main && git pull --ff-only`).
+6. Stage only task changes, commit, push, create a GitHub PR with a Conventional Commit title and concise Traditional Chinese summary, wait for CI checks (`gh pr checks --watch --fail-fast`, retrying briefly if `no checks reported`), and squash-merge into `main` (`gh pr merge --squash --delete-branch --match-head-commit "$(git rev-parse HEAD)"`).
 
 ## Step 4: Conditional Smart Recovery Re-Run (Strict 1-Per-Day Circuit Breaker + Target-Level Resume)
 
