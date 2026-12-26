@@ -84,8 +84,9 @@ Standalone CLI entrypoints:
   - Do not write brittle full-browser DOM mocks for Playwright runner/login scripts; extract pure helpers and unit-test them.
   - Validate `scripts/setupLaunchd.ts` plist output via `plutil -lint`.
 - **Git, PR & CI/CD Workflow**:
+  - `main` is protected by the `Protect main` GitHub Ruleset (no deletion/force-push, PR required, required status check: `check`).
   - Branch from clean `main` (`<type>/<slug>`), commit and open PRs using English Conventional Commits and `.github/pull_request_template.md`,
-    wait for PR checks (`gh pr checks --watch --fail-fast` — `GitGuardian Security Checks`), and squash-merge (`gh pr merge --squash --delete-branch`).
+    wait for PR checks (`gh pr checks --watch --fail-fast` — `.github/workflows/ci.yml` `check` + `GitGuardian Security Checks`), and squash-merge (`gh pr merge --squash --delete-branch`).
   - `.github/workflows/auto-like.yml` runs `pnpm typecheck` and scheduled (`0 4 * * *` UTC) / manual YouTube API execution.
 
 ## 6. Security & Privacy Hard Rules
