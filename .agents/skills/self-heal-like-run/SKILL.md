@@ -9,7 +9,7 @@ When triggered automatically by the `like-kols-self-healer` sidecar (or manually
 
 ## Step 1: Read the Health Report & Run Log
 
-1. Read `/Users/dwyanelin/Github/like-social-kols/logs/last-dispatched-heal.json` (or `logs/last-run-health.json` if invoked manually).
+1. Read `logs/last-dispatched-heal.json` (or `logs/last-run-health.json` if invoked manually).
 2. Read the referenced `logFile` (specifically the **last** `🚀 [` run segment at the bottom of the file).
 3. Verify the root cause of the failure/anomaly:
    - **STOP IMMEDIATELY (Do NOT modify code, do NOT re-run)** if the actual cause is:

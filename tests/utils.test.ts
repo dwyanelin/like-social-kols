@@ -461,7 +461,7 @@ describe('scripts/utils', () => {
         .mockResolvedValueOnce({ el: true });
 
       await waitForPageSignals(
-        { url: () => 'https://www.instagram.com/tpp_taiwan/', $: queryMock } as any,
+        { url: () => 'https://www.instagram.com/target_kol_1/', $: queryMock } as any,
         {
           readySelector: '.nav',
           loginWallSelector: '.login',
@@ -476,7 +476,7 @@ describe('scripts/utils', () => {
     it('returns cleanly when timeout expires without signals', async () => {
       const queryMock = vi.fn().mockResolvedValue(null);
       await waitForPageSignals(
-        { url: () => 'https://www.instagram.com/impolite.tw/', $: queryMock } as any,
+        { url: () => 'https://www.instagram.com/target_kol_2/', $: queryMock } as any,
         {
           readySelector: '.nav',
           loginWallSelector: '.login',
@@ -507,7 +507,7 @@ describe('scripts/utils', () => {
     it('returns logged_out when browser cookie is missing or expired', () => {
       expect(
         classifyPageAuthState({
-          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          currentUrl: 'https://www.instagram.com/target_kol_1/',
           checkpointUrlPattern: checkpointRe,
           hasValidCookie: false,
           hasLoggedInNav: true,
@@ -519,7 +519,7 @@ describe('scripts/utils', () => {
     it('returns authenticated when cookie is valid, nav is present, and no login wall exists', () => {
       expect(
         classifyPageAuthState({
-          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          currentUrl: 'https://www.instagram.com/target_kol_1/',
           checkpointUrlPattern: checkpointRe,
           hasValidCookie: true,
           hasLoggedInNav: true,
@@ -531,7 +531,7 @@ describe('scripts/utils', () => {
     it('returns logged_out when nav is absent and login wall is visible', () => {
       expect(
         classifyPageAuthState({
-          currentUrl: 'https://www.instagram.com/tpp_taiwan/',
+          currentUrl: 'https://www.instagram.com/target_kol_1/',
           checkpointUrlPattern: checkpointRe,
           hasValidCookie: true,
           hasLoggedInNav: false,
@@ -543,7 +543,7 @@ describe('scripts/utils', () => {
     it('returns inconclusive (never false-positive logged_out) when page is blank/stalled without login wall', () => {
       expect(
         classifyPageAuthState({
-          currentUrl: 'https://www.instagram.com/impolite.tw/',
+          currentUrl: 'https://www.instagram.com/target_kol_2/',
           checkpointUrlPattern: checkpointRe,
           hasValidCookie: true,
           hasLoggedInNav: false,

@@ -65,7 +65,7 @@ describe('scripts/checkRunHealth', () => {
       const log = [
         '🚀 [11/30/2026, 2:32:55 PM] 開始執行自動按讚...',
         '📋 目標總覽: FB 78 個 | YT 0 個 | IG 61 個 | Threads 54 個',
-        '➡️ [FB] 目前目標 (47/78): https://www.facebook.com/LinKiiya',
+        '➡️ [FB] 目前目標 (47/78): https://www.facebook.com/kol-page-47',
         '   - 累計掃描到的讚物件 (含留言，不重複): 32',
         '🛡️ [FB] 已達單次執行安全按讚上限 (120/120 讚)，為保護帳號不觸發 Meta 防刷風控，主動結束本次任務。',
         '✅ Facebook 任務結束 (本次執行共成功按讚 120 則)',
@@ -160,9 +160,9 @@ describe('scripts/checkRunHealth', () => {
       const log = [
         '🚀 [11/30/2026, 1:25:30 PM] 開始執行自動按讚...',
         '📋 目標總覽: FB 78 個 | YT 0 個 | IG 61 個 | Threads 54 個',
-        '➡️ [FB] 目前目標 (4/78): https://www.facebook.com/DoctorKoWJ',
+        '➡️ [FB] 目前目標 (4/78): https://www.facebook.com/kol-page-4',
         '❌ Facebook 腳本發生錯誤: TimeoutError',
-        '➡️ [Threads] 目前目標 (5/54): https://www.threads.com/@osmarhsu',
+        '➡️ [Threads] 目前目標 (5/54): https://www.threads.com/@kol_threads_5',
         '🛑 [Threads] 連續 3 個目標皆無法正常載入，判斷目前網路連線中斷，提早結束 Threads 任務。',
       ].join('\n');
 
@@ -561,9 +561,9 @@ describe('scripts/checkRunHealth', () => {
       const logBody = [
         '🚀 [2026-12-08 09:00:00] start',
         '📋 目標總覽: FB 2 個 | YT 0 個 | IG 2 個 | Threads 1 個',
-        '➡️ [FB] 目前目標 (1/2): https://www.facebook.com/kmti2026',
-        '[2026-12-08 09:01:00] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/kmti2026',
-        '[2026-12-08 09:01:01] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/kmti2026',
+        '➡️ [FB] 目前目標 (1/2): https://www.facebook.com/renamed-fb-page',
+        '[2026-12-08 09:01:00] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/renamed-fb-page',
+        '[2026-12-08 09:01:01] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/renamed-fb-page',
         '➡️ [FB] 目前目標 (2/2): https://www.facebook.com/profile.php?id=10001',
         '[2026-12-08 09:01:20] ⚠️ [FB] 目標頁面無法查看（可能已改名、刪除或暫時停權），略過: https://www.facebook.com/profile.php?id=10001',
         '   - 累計掃描到的讚物件 (含留言，不重複): 4',
@@ -581,7 +581,7 @@ describe('scripts/checkRunHealth', () => {
 
       const extracted = extractUnavailableTargets(logBody);
       expect(extracted).toEqual([
-        { platform: 'FB', url: 'https://www.facebook.com/kmti2026' },
+        { platform: 'FB', url: 'https://www.facebook.com/renamed-fb-page' },
         { platform: 'FB', url: 'https://www.facebook.com/profile.php?id=10001' },
         { platform: 'IG', url: 'https://www.instagram.com/renamed_ig/' },
         { platform: 'Threads', url: 'https://www.threads.com/@gone_threads' },
@@ -593,7 +593,7 @@ describe('scripts/checkRunHealth', () => {
       expect(report?.shouldRerunAfterFix).toBe(false);
       expect(report?.unavailableTargets).toHaveLength(4);
       expect(report?.notifyTitle).toBe('🔎 Like Social KOLs：發現無法查看的目標頁面');
-      expect(report?.notifyMessage).toContain('[FB] kmti2026');
+      expect(report?.notifyMessage).toContain('[FB] renamed-fb-page');
       expect(report?.notifyMessage).toContain('[FB] profile.php?id=10001');
       expect(report?.notifyMessage).toContain('[IG] renamed_ig');
       expect(report?.notifyMessage).toContain('等共 4 個');

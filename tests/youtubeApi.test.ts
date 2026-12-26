@@ -63,16 +63,16 @@ describe('scripts/youtubeApi & youtube helpers', () => {
 
     it('derives UULF (videos) and UUSH (shorts) playlists from standard UC/UU IDs', () => {
       expect(
-        deriveChannelPlaylists('UC5srf5AzgpDShOCMiIxm6Rw', 'UU5srf5AzgpDShOCMiIxm6Rw'),
+        deriveChannelPlaylists('UC1111111111111111111111', 'UU1111111111111111111111'),
       ).toEqual({
-        videos: 'UULF5srf5AzgpDShOCMiIxm6Rw',
-        shorts: 'UUSH5srf5AzgpDShOCMiIxm6Rw',
-        uploads: 'UU5srf5AzgpDShOCMiIxm6Rw',
+        videos: 'UULF1111111111111111111111',
+        shorts: 'UUSH1111111111111111111111',
+        uploads: 'UU1111111111111111111111',
       });
-      expect(deriveChannelPlaylists(undefined, 'UU5srf5AzgpDShOCMiIxm6Rw')).toEqual({
-        videos: 'UULF5srf5AzgpDShOCMiIxm6Rw',
-        shorts: 'UUSH5srf5AzgpDShOCMiIxm6Rw',
-        uploads: 'UU5srf5AzgpDShOCMiIxm6Rw',
+      expect(deriveChannelPlaylists(undefined, 'UU1111111111111111111111')).toEqual({
+        videos: 'UULF1111111111111111111111',
+        shorts: 'UUSH1111111111111111111111',
+        uploads: 'UU1111111111111111111111',
       });
       expect(deriveChannelPlaylists('custom', 'UU_SHORT')).toEqual({
         videos: null,
@@ -82,8 +82,8 @@ describe('scripts/youtubeApi & youtube helpers', () => {
     });
 
     it('converts channel URLs to /shorts tab URLs and normalizes watch/shorts hrefs', () => {
-      expect(toShortsTabUrl('https://www.youtube.com/@%E4%B8%89%E8%98%86%E9%99%B3%E5%BD%A5%E5%BB%B7/videos')).toBe(
-        'https://www.youtube.com/@%E4%B8%89%E8%98%86%E9%99%B3%E5%BD%A5%E5%BB%B7/shorts',
+      expect(toShortsTabUrl('https://www.youtube.com/@%E6%B8%AC%E8%A9%A6%E9%A0%BB%E9%81%93/videos')).toBe(
+        'https://www.youtube.com/@%E6%B8%AC%E8%A9%A6%E9%A0%BB%E9%81%93/shorts',
       );
       expect(toShortsTabUrl('https://www.youtube.com/channel/UC123456/videos')).toBe(
         'https://www.youtube.com/channel/UC123456/shorts',
@@ -177,9 +177,9 @@ describe('scripts/youtubeApi & youtube helpers', () => {
           return jsonResponse({
             items: [
               {
-                id: 'UCCgX_T7h2mH5JgISoSjy-Ig',
+                id: 'UC2222222222222222222222',
                 snippet: { title: 'Test KOL' },
-                contentDetails: { relatedPlaylists: { uploads: 'UUCgX_T7h2mH5JgISoSjy-Ig' } },
+                contentDetails: { relatedPlaylists: { uploads: 'UU2222222222222222222222' } },
               },
             ],
           });
@@ -224,8 +224,8 @@ describe('scripts/youtubeApi & youtube helpers', () => {
       const result = await promise;
 
       expect(requestedPlaylists).toEqual([
-        'UULFCgX_T7h2mH5JgISoSjy-Ig',
-        'UULFCgX_T7h2mH5JgISoSjy-Ig',
+        'UULF2222222222222222222222',
+        'UULF2222222222222222222222',
       ]);
       expect(result).toEqual({
         likedCount: 2,
@@ -247,9 +247,9 @@ describe('scripts/youtubeApi & youtube helpers', () => {
           return jsonResponse({
             items: [
               {
-                id: 'UC5srf5AzgpDShOCMiIxm6Rw',
-                snippet: { title: '三蘆陳彥廷' },
-                contentDetails: { relatedPlaylists: { uploads: 'UU5srf5AzgpDShOCMiIxm6Rw' } },
+                id: 'UC1111111111111111111111',
+                snippet: { title: 'Shorts Only KOL' },
+                contentDetails: { relatedPlaylists: { uploads: 'UU1111111111111111111111' } },
               },
             ],
           });
@@ -268,12 +268,12 @@ describe('scripts/youtubeApi & youtube helpers', () => {
         if (url.includes('/playlistItems?')) {
           const pid = new URL(url).searchParams.get('playlistId')!;
           requestedPlaylists.push(pid);
-          if (pid === 'UULF5srf5AzgpDShOCMiIxm6Rw') {
+          if (pid === 'UULF1111111111111111111111') {
             return new Response(JSON.stringify({ error: { reason: 'playlistNotFound' } }), {
               status: 404,
             });
           }
-          if (pid === 'UUSH5srf5AzgpDShOCMiIxm6Rw') {
+          if (pid === 'UUSH1111111111111111111111') {
             return jsonResponse({
               items: [{ contentDetails: { videoId: 'short1' } }],
             });
@@ -308,8 +308,8 @@ describe('scripts/youtubeApi & youtube helpers', () => {
       const res = await promise;
 
       expect(requestedPlaylists).toEqual([
-        'UULF5srf5AzgpDShOCMiIxm6Rw',
-        'UUSH5srf5AzgpDShOCMiIxm6Rw',
+        'UULF1111111111111111111111',
+        'UUSH1111111111111111111111',
         'UULF9999999999999999999999',
         'UUSH9999999999999999999999',
         'UU9999999999999999999999',
