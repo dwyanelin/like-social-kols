@@ -1,65 +1,97 @@
 # AGENTS.md — Engineering Guidelines & SOP
 
-Authoritative engineering rulebook for `like-social-kols`.
+Authoritative engineering rulebook for `like-social-kols` (`v2.0.0`).
 
 ## 1. Project Context & Language Policy
-- Product: Human-like social engagement automation for Facebook, Instagram, Threads, and YouTube — enabling users to consistently support chosen KOLs and express issue stances at near-zero daily time cost, zero focus interruption, and account-safe pacing.
-- Documentation:
-  - `README.md`: Setup, `.env` variables, login/OAuth flows, and CLI commands.
-  - `ROADMAP.md`: Completed milestones and future scope.
-  - `.agents/skills/self-heal-like-run/SKILL.md`: Autonomous post-run diagnosis and bounded single-rerun SOP.
-- Language:
-  - User communication, user-facing CLI logs, `README.md`, code comments, and PR descriptions: Traditional Chinese (繁體中文).
-  - Code identifiers and Conventional Commit / PR titles: English.
+- **Product**: Human-like social engagement automation for Facebook, Instagram, Threads, and YouTube —
+  enabling consistent daily KOL support at near-zero time cost, zero focus interruption, and account-safe pacing.
+- **Language Policy**:
+  - **Technical Documentation** (`AGENTS.md`, `README.md`, `ROADMAP.md`, `docs/v*-spec.md`, `.agents/skills/`),
+    **Code Identifiers**, and **Conventional Commit / PR Titles**: **English** (except verbatim `zh-TW` CLI log or notification literals).
+  - **User Communication, CLI Logs, macOS Notifications, and PR Descriptions** (`.github/pull_request_template.md`):
+    **Taiwan Traditional Chinese (`zh-TW`)** using idiomatic Taiwan terminology (e.g., 專案, 腳本, 伺服器, 快取,
+    瀏覽器設定檔, 粉專, 串文, 按讚 — avoid Mainland phrasing such as 项目, 服务器, 缓存, 配置文件, 点赞).
+  - **Code Comments**: `English` or `zh-TW`.
 
-## 2. Tech Stack
-- Runtime & Language: Node.js 26+, pnpm 12+, TypeScript 5.9 (`strict: true`, CommonJS, executed via `tsx`).
-- Browser & API: Playwright (`channel: 'chrome'`, headed Google Chrome with isolated persistent profiles), YouTube Data API v3 (OAuth2 refresh token via native `fetch`).
-- Scheduling & Ops: macOS `launchd` (`com.dwyanelin.like-social-kols`), GitHub Actions (`.github/workflows/auto-like.yml`), GitHub CLI (`gh`) for secret sync.
-- Quality Tooling: Vitest 5 + `@vitest/coverage-v8`, `tsc --noEmit`.
+## 2. Documentation Rules (Single Source of Truth)
+- **Pre-Implementation Lookup**:
+  - Read [`ROADMAP.md`](ROADMAP.md) and relevant [`docs/v*-spec.md`](docs/v2.0-spec.md) before modifying behavior
+    (when specs overlap, the latest active spec takes precedence).
+  - Consult [`.agents/skills/self-heal-like-run/SKILL.md`](.agents/skills/self-heal-like-run/SKILL.md) for post-run `needs_agent_heal` recovery.
+- **Conditional Sync Matrix** (skip doc updates for pure bug fixes or internal refactors that preserve specified behavior):
+  - User-visible behavior, domain rules, caps, log contracts, or acceptance criteria changed
+    → update the latest active `docs/v*-spec.md` (or create `docs/vX.Y-spec.md` for a new milestone).
+  - Version milestones added/adjusted or major capabilities completed
+    → update `ROADMAP.md` (keep `Status` identical to spec headers: `Completed` / `In Progress` / `Planned`).
+  - Module structure, dependency boundaries, or core runtime flow changed
+    → update `AGENTS.md` Section 4 (maintain single source of truth; never create a parallel `docs/ARCHITECTURE.md`).
+  - Local setup, `.env` variables, CLI commands, or top-level highlights changed
+    → update `README.md`.
 
-## 3. Architecture: Split-Plane Hybrid Execution & Pure Core
+## 3. Tech Stack
+- **Runtime & Package Manager**: Node.js `26+`, `pnpm@12.18.0` (`lockfileVersion: '9.0'`).
+- **Language & Runner**: TypeScript `^5.9.0` (`strict: true`, `ES2022`, `CommonJS`, `noEmit: true`), executed via `tsx` (`^4.20.0`) + `dotenv` (`^17.3.1`).
+- **Browser & API**: Playwright `^1.58.2` (`channel: 'chrome'`, headed Google Chrome with persistent profiles), YouTube Data API v3 (OAuth2 via native `fetch`).
+- **Scheduling & Ops**: macOS `launchd` (`com.dwyanelin.like-social-kols`, `pmset`, `caffeinate`, `osascript`), GitHub Actions (`.github/workflows/auto-like.yml`), GitHub CLI (`gh`).
+- **Quality Tooling**: Vitest `^5.1.1` + `@vitest/coverage-v8` `^5.1.1`, `tsc --noEmit` (`@types/node` `^24.0.0`).
+
+## 4. Architecture & Hard Rules
 
 ```text
-index.ts                                       -> Orchestrator (resume planning, profile checks, shared Meta session, YT dispatch)
-scripts/utils.ts                               -> Pure helpers (cookie auth, GraphQL/REST like inspectors, one-shot waiters, jitter) + session factory
-scripts/{facebook,instagram,threads}.ts        -> Sequential Meta browser runners sharing one .chrome-profile/ session
-scripts/youtubeApi.ts                          -> Primary YouTube runner via official OAuth2 Data API v3 (cloud & local)
-scripts/{youtube,youtubeAuth,login}.ts         -> Fallback YouTube browser runner (.chrome-profile-yt/) & interactive auth/login
-scripts/setupLaunchd.ts                        -> macOS launchd builder (DarkWake Graphics guard, 1/day + 20h cooldown, mutex, caffeinate)
-scripts/{checkRunHealth,resumeProgress}.ts     -> 0-token log health classifier, 1/day recovery directive, target-level breakpoint planner
-scripts/{manualLog,syncSecrets}.ts             -> Interactive TTY daily log tee & SHA-256 .env -> GitHub Secrets one-way sync
+index.ts (Orchestrator: recovery/resume plan -> secret sync -> shared Meta session -> YT dispatch)
+ ├── scripts/{facebook,instagram,threads}.ts    -> resumeProgress.ts, manualLog.ts, utils.ts
+ ├── scripts/youtubeApi.ts                      -> manualLog.ts, utils.ts (Primary YT: OAuth2 Data API v3)
+ ├── scripts/youtube.ts                         -> manualLog.ts, utils.ts (Fallback YT: .chrome-profile-yt/)
+ ├── scripts/{checkRunHealth,resumeProgress}.ts -> utils.ts (0-token log parser, 1/day heal, breakpoints)
+ ├── scripts/manualLog.ts                       -> utils.ts (Interactive TTY stdout/stderr daily log tee)
+ └── scripts/syncSecrets.ts                     -> leaf (SHA-256 .env YT_TARGET_URLS -> GitHub Secrets)
+Standalone CLI entrypoints:
+ ├── scripts/login.ts       -> utils.ts (.chrome-profile/ & native non-CDP Chrome .chrome-profile-yt/)
+ ├── scripts/youtubeAuth.ts -> leaf (Localhost OAuth2 callback server on port 8321)
+ └── scripts/setupLaunchd.ts -> leaf (macOS LaunchAgent plist builder & launchctl bootstrapper)
 ```
 
-### Hard Architectural Rules
-1. Split-Plane Execution Boundary:
-   - Meta platforms (`facebook`, `instagram`, `threads`) MUST run locally via macOS `launchd` on residential IP + headed real Chrome (`.chrome-profile/`). NEVER run Meta browser automation on cloud/CI runners (datacenter IPs trigger immediate Meta anti-bot blocks).
-   - GitHub Actions runs YouTube Official API mode only (`SKIP_META=true`); local YouTube browser fallback uses an isolated `.chrome-profile-yt/` profile (and native non-CDP Chrome during Google sign-in).
-2. Pure Logic Extraction & Determinism:
-   - Keep state classification, GraphQL/REST response inspection, cookie expiry evaluation, log parsing, and resume math in pure functions with explicit inputs (`now`, `env`, `argv`, `logDir`) instead of hidden globals so unit tests remain 100% deterministic without launching browsers.
-3. Log Contract Integrity:
-   - `scripts/checkRunHealth.ts` and `scripts/resumeProgress.ts` regex-parse structured CLI log banners (`🚀 [`, `📋 目標總覽:`, `➡️ [FB|IG|Threads] 目前目標 (i/N):`, `✅ <Platform> 任務結束 (本次執行共成功按讚 N 則)`, `🚫`, `🛑`, `⚠️`). NEVER modify or translate these log formats without updating both parsers and their unit tests in lockstep.
-4. Single-Window Event-Driven Meta Control:
-   - Share one `BrowserSession` sequentially across `Facebook -> Instagram -> Threads` (always detaching per-platform `page.off('response', ...)` listeners in `finally`); verify like mutations via event-driven GraphQL/REST waiters (`createOneShotWaiter`) rather than fixed blind sleeps.
-
-## 4. Product Soul & UX Standards
-- Zero Focus Interruption: Open Chrome at most once per Meta run; block execution during macOS DarkWake (`pmset -g systemstate` must report `Graphics`); if the user manually closes the browser window (`page.isClosed()`), skip remaining Meta platforms immediately without reopening Chrome or triggering auto-heal.
-- Single-File Configuration: `.env` is the sole user config surface across all 4 platforms; `syncSecrets.ts` automatically syncs `YT_TARGET_URLS` changes to GitHub Actions Secrets via SHA-256 hash comparison.
-- Account Safety Over Throughput: Protecting real social accounts always outranks like count — enforce 0-second pre-flight cookie validation, randomized `humanDelayMs()` / `jitter()`, per-target and per-session safety caps, early stop on consecutive already-liked posts, 20-hour inter-run cooldowns, and immediate abort (zero auto-rerun) on rate limits (`5004002`, `feedback_required`, HTTP `429`) or security checkpoints.
-- Bounded Self-Healing: Autonomous recovery (`pnpm prepare:rerun`) enforces a hard 1-per-day circuit breaker (`logs/last-auto-heal-date.txt`) paired with target-level resume (`logs/one-time-recovery.json` + `daily-progress.json`), skipping completed/capped platforms.
+1. **Split-Plane Execution Boundary**:
+   - Meta (`facebook`, `instagram`, `threads`) MUST run locally via macOS `launchd` on residential IP + headed real Chrome (`.chrome-profile/`),
+     gated by `pmset -g systemstate` reporting `Graphics` (blocks DarkWake). NEVER run Meta browser automation on cloud/CI datacenter IPs.
+   - GitHub Actions runs YouTube Official API mode only (`SKIP_META=true`). Local YouTube browser fallback uses isolated `.chrome-profile-yt/`
+     and pure native Chrome (no CDP flags) during Google sign-in.
+2. **Single-Window Event-Driven Meta Control**:
+   - Share one `BrowserSession` sequentially across `Facebook -> Instagram -> Threads` and always detach `page.off('response', ...)` in `finally`.
+   - Confirm likes via event-driven GraphQL/REST waiters (`createOneShotWaiter`) with DOM fallback rather than fixed post-click sleeps.
+   - If the user closes Chrome (`page.isClosed()`), skip remaining Meta platforms immediately without reopening Chrome or triggering auto-heal.
+3. **Pure Core & Deterministic State Flow**:
+   - Keep auth classification, API response inspection, cookie expiry evaluation, log parsing, and resume planning in pure functions
+     accepting explicit inputs (`now`, `env`, `argv`, `logDir`) with acyclic dependencies (`scripts/utils.ts` must remain a zero-internal-import leaf).
+   - Confine mutable runtime state to gitignored `logs/` (`launchd-YYYY-MM-DD.log`, `manual-YYYY-MM-DD.log`, `daily-progress.json`,
+     `last-run-health.json`, `one-time-recovery.json`, `last-success-date.txt`, `last-run-ts.txt`, `last-auto-heal-date.txt`, `.yt-secrets.hash`).
+4. **Log Contract Integrity**:
+   - `checkRunHealth.ts` and `resumeProgress.ts` regex-parse `zh-TW` CLI banners (`🚀 [`, `📋 目標總覽:`, `➡️ [FB|IG|Threads] 目前目標 (i/N):`,
+     `📊 [FB|IG|Threads] 總結本次目標執行:`, `✅ <Platform> 任務結束 (本次執行共成功按讚 N 則)`, `🛡️`, `🚫`, `🛑`, `⚠️`, `❌`).
+   - Never alter these banners without updating both parsers and unit tests in lockstep.
+5. **Account Safety Over Throughput**:
+   - Enforce 0-second pre-flight cookie validation, `humanDelayMs()` / `jitter()`, per-target (`120`) and per-session (`500`) Meta caps,
+     20-hour `launchd` cooldowns, 1-per-day auto-heal circuit breaker, and immediate abort (zero auto-rerun) on rate limits
+     (`5004002`, `feedback_required`, `sentry_block_data`, HTTP `429`) or security checkpoints.
 
 ## 5. Quality Gates & Engineering SOP
-- Mandatory Verification Gate: Run `pnpm test:coverage && pnpm typecheck` before every commit/PR. `tsc --noEmit` must pass with zero errors, and Vitest v8 coverage thresholds must pass (`Statements >= 90%`, `Branches >= 85%`, `Functions >= 90%`, `Lines >= 90%`).
-- Testing & Coverage Scope:
-  - Always add or update unit tests under `tests/` when changing core logic, API clients, orchestration, health/resume parsers, or setup scripts.
-  - Register every new core logic module in `coverage.include` in `vitest.config.mts`.
-  - For Playwright scraper and interactive login scripts (`scripts/facebook.ts`, `scripts/instagram.ts`, `scripts/threads.ts`, `scripts/youtube.ts`, `scripts/login.ts`, `scripts/youtubeAuth.ts`), do NOT write brittle full-browser DOM mocks just to chase line coverage; extract non-trivial pure logic into helpers and unit-test those.
-- Launchd Plist Validation: When modifying `scripts/setupLaunchd.ts`, ensure generated plist XML stays valid (`plutil -lint`).
-- Git & PR Workflow: Follow global `~/.gemini/AGENTS.md`.
+- **Mandatory Verification Gate**:
+  - Run `pnpm test:coverage && pnpm typecheck` before every commit/PR (no separate linter or Git pre-commit hook is configured).
+  - `tsc --noEmit` must pass with 0 errors, and Vitest v8 coverage across `vitest.config.mts` `coverage.include` must meet:
+    `Statements >= 90%`, `Branches >= 85%`, `Functions >= 90%`, `Lines >= 90%`.
+- **Testing Scope**:
+  - Add/update deterministic unit tests in `tests/` for all core logic changes and register new core modules in `vitest.config.mts`.
+  - Do not write brittle full-browser DOM mocks for Playwright runner/login scripts; extract pure helpers and unit-test them.
+  - Validate `scripts/setupLaunchd.ts` plist output via `plutil -lint`.
+- **Git, PR & CI/CD Workflow**:
+  - Branch from clean `main` (`<type>/<slug>`), commit and open PRs using English Conventional Commits and `.github/pull_request_template.md`,
+    wait for PR checks (`gh pr checks --watch --fail-fast` — `GitGuardian Security Checks`), and squash-merge (`gh pr merge --squash --delete-branch`).
+  - `.github/workflows/auto-like.yml` runs `pnpm typecheck` and scheduled (`0 4 * * *` UTC) / manual YouTube API execution.
 
-## 6. Security & Stance-Privacy Hard Rules (Public Repository)
-- This repository is PUBLIC. NEVER commit or hardcode in source files, comments, fixtures, or tests:
-  - `.env` or real personal KOL target URLs (`FB_TARGET_URLS`, `IG_TARGET_URLS`, `THREADS_TARGET_URLS`, `YT_TARGET_URLS`) — always use neutral placeholders (e.g. `https://fb.com/kol1`) so personal issue/political stances stay private.
-  - Persistent browser profiles (`.chrome-profile/`, `.chrome-profile-yt/`), cookies, or session storage.
-  - YouTube OAuth secrets (`YT_OAUTH_CLIENT_ID`, `YT_OAUTH_CLIENT_SECRET`, `YT_OAUTH_REFRESH_TOKEN`).
-  - Runtime `logs/` (daily logs, health reports, and progress files contain real target URLs).
+## 6. Security & Privacy Hard Rules
+- This repository is **PUBLIC**. NEVER commit or hardcode in source, docs, comments, or test fixtures:
+  - API keys, OAuth secrets/tokens (`YT_OAUTH_CLIENT_ID`, `YT_OAUTH_CLIENT_SECRET`, `YT_OAUTH_REFRESH_TOKEN`), passwords,
+    private keys, cookies, or persistent Chrome profiles (`.chrome-profile/`, `.chrome-profile-yt/`).
+  - Cloud/GCP Project or Billing Account IDs, credit card details, personal billing identifiers, or local user home paths.
+  - `.env`, runtime `logs/`, or real personal/political KOL target URLs (`FB_TARGET_URLS`, `IG_TARGET_URLS`, `THREADS_TARGET_URLS`, `YT_TARGET_URLS`)
+    — always use neutral placeholders (e.g., `https://fb.com/kol1`, `@kol`) to protect issue/stance privacy.

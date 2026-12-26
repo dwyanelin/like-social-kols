@@ -1,159 +1,113 @@
 # like-social-kols
 
-自動對你支持的 KOL 在 Facebook、YouTube、Instagram、Threads 上按讚，節省每天手動按讚的時間。
+Human-like, account-safe daily social engagement automation for **Facebook, Instagram, Threads, and YouTube** (`v2.0.0`) — supporting your chosen KOLs consistently at near-zero daily time cost and zero focus interruption.
 
-## 功能
+## Highlights (`v2.0.0`)
 
-- **Facebook** — 自動捲動粉專/個人頁，對尚未按讚的貼文按讚
-- **YouTube** — 自動進入頻道最新影片，逐一按讚
-- **Instagram** — 自動進入帳號最新貼文/Reel，逐一按讚
-- **Threads** — 自動捲動個人頁，對尚未按讚的貼文按讚
-- **智慧停止** — 連續 3 次找不到新內容就提早結束，不浪費時間
-- **登入檢測** — 每個平台的 Cookie 失效時明確報錯（而不是默默按不到讚）
-- **排程執行** — 透過 GitHub Actions 每天台灣時間中午 12:00 自動跑一次
+- **Four-Platform Coverage** — Automatically likes recent unliked posts, Reels, threads, videos, and Shorts across Facebook, Instagram, Threads, and YouTube.
+- **Split-Plane Hybrid Execution** — Runs Meta platforms locally on macOS `launchd` (residential IP + single shared Google Chrome window + DarkWake display guard) while running YouTube headlessly on GitHub Actions via the official **YouTube Data API v3** (`videos.rate` with non-expiring OAuth2 refresh token, plus an isolated local browser fallback).
+- **Event-Driven Verification & Account Safety** — Verifies GraphQL/REST like mutations in real time, paces clicks with randomized delays (`2–4s` + jitter), stops early after 3 consecutive zero-like scans, enforces per-account (`120`) and per-session (`500`) Meta safety caps, and aborts immediately on rate limits or security checkpoints.
+- **Target-Level Resume & Bounded Self-Healing** — Tracks daily per-platform target progress (`pnpm resume:meta`), classifies post-run health with 0 LLM tokens (`pnpm check:health`), notifies on unavailable target profiles, and enforces a strict 1-per-day recovery circuit breaker (`pnpm prepare:rerun`).
+- **Single-File `.env` Configuration** — Local edits to `YT_TARGET_URLS` in `.env` automatically sync one-way to GitHub Actions Secrets via SHA-256 hash comparison (`gh secret set`).
 
-## 前置需求
+## Architecture Summary & Documentation Index
 
-- [Node.js](https://nodejs.org/) 26+
-- [pnpm](https://pnpm.io/) 12+（`npm install -g pnpm`）
-- 系統已安裝 Google Chrome（本機登入用）
-- Facebook / Google / Instagram / Threads 帳號
+`like-social-kols` separates cloud-friendly official API execution from anti-bot-sensitive browser sessions, keeping state classification, API inspection, log analysis, and resume math in deterministic pure TypeScript modules tested under Vitest.
 
-## 安裝
+- [`AGENTS.md`](AGENTS.md) — Engineering guidelines, module dependency boundaries, conditional doc-sync rules, quality gates, and security hard rules.
+- [`ROADMAP.md`](ROADMAP.md) — High-level version milestone index and release status.
+- [`docs/v2.0-spec.md`](docs/v2.0-spec.md) — Active `v2.0` system specification, platform rules, CLI/env contracts, and acceptance criteria.
+- [`docs/v1.0-spec.md`](docs/v1.0-spec.md) — Historical `v1.0` baseline specification (superseded by `v2.0`).
+- [`.agents/skills/self-heal-like-run/SKILL.md`](.agents/skills/self-heal-like-run/SKILL.md) — Autonomous post-run diagnosis and bounded single-rerun SOP.
+
+## Local Development Setup
+
+### Prerequisites
+
+- **Node.js** `26+`
+- **pnpm** `12+` (`pnpm@12.18.0` pinned via `packageManager`)
+- **Google Chrome** installed locally (used via `channel: 'chrome'` with isolated persistent profiles because Chrome 136+ blocks automation on default user profiles)
+- **macOS** (optional, required only for `pnpm setup:launchd` scheduling and `osascript` notifications) & **GitHub CLI (`gh`)** (optional, authenticated via `gh auth login` for automatic `.env` → GitHub Secrets sync)
+
+### Installation
 
 ```bash
-git clone <your-repo-url>
+git clone https://github.com/dwyanelin/like-social-kols.git
 cd like-social-kols
 pnpm install
-pnpm exec playwright install chromium   # 下載 Playwright 內建瀏覽器（本機第一次執行需要）
 ```
 
-## 設定
+### Environment Configuration (`.env`)
 
-### 1. 設定目標 URL
-
-複製 `.env.example` 為 `.env`，填入你要按讚的目標：
+Copy `.env.example` to `.env` (gitignored) and populate neutral comma-separated target URLs and optional YouTube OAuth2 credentials:
 
 ```bash
 cp .env.example .env
 ```
 
-| 變數 | 說明 |
+| Variable | Default / Behavior |
 |---|---|
-| `FB_TARGET_URLS` | Facebook 目標，每帳號最多捲動 30 次、按 250 個讚（單次安全上限 250 讚） |
-| `YT_TARGET_URLS` | YouTube 目標，每頻道最多處理 100 支影片 |
-| `IG_TARGET_URLS` | Instagram 目標，每帳號最多捲動 30 次、按 200 個讚（單次安全上限 200 讚） |
-| `THREADS_TARGET_URLS` | Threads 目標，每帳號最多捲動 30 次、按 250 個讚（單次安全上限 250 讚） |
-| `HEADLESS` | `true` = 背景執行（看不到瀏覽器），`false` = 可見模式 |
-| `DELAY_MS` | 每次按讚間隔（毫秒），避免被平台封鎖 |
-| `BROWSER_CHANNEL` | 設為 `chrome` 使用系統 Chrome，留空使用 Playwright 內建 Chromium |
+| `FB_TARGET_URLS` | Comma-separated Facebook page/profile URLs (`30` scrolls max, `120` likes/target, `500` likes/run) |
+| `IG_TARGET_URLS` | Comma-separated Instagram profile URLs (`30` scrolls max, `120` likes/target, `500` likes/run) |
+| `THREADS_TARGET_URLS` | Comma-separated Threads profile URLs (`30` scrolls max, `120` likes/target, `500` likes/run) |
+| `YT_TARGET_URLS` | Comma-separated YouTube `@handle` or `/channel/UC...` URLs (`100` videos/channel max, Shorts fallback) |
+| `YT_OAUTH_CLIENT_ID` | Google Cloud Desktop OAuth2 Client ID (enables Official YouTube API mode when all 3 OAuth vars are set) |
+| `YT_OAUTH_CLIENT_SECRET` | Google Cloud Desktop OAuth2 Client Secret |
+| `YT_OAUTH_REFRESH_TOKEN` | OAuth2 Refresh Token generated via `pnpm auth:yt` |
+| `HEADLESS` | `false` (headed mode recommended for Meta account safety; `true` runs headless) |
+| `DELAY_MIN_MS` / `DELAY_MAX_MS` | `2000` / `4000` — randomized human delay range (ms) between confirmed likes |
+| `BROWSER_CHANNEL` | `chrome` — uses system Google Chrome by default |
 
-多個網址用逗號分隔。
+Additional optional overrides (`SKIP_META`, `SKIP_YOUTUBE`, `SKIP_FACEBOOK`, `SKIP_INSTAGRAM`, `SKIP_THREADS`, `FB_MAX_LIKES_PER_RUN`, `IG_MAX_LIKES_PER_RUN`, `THREADS_MAX_LIKES_PER_RUN`, `CHROME_EXECUTABLE_PATH`, `DISABLE_MANUAL_LOG`, `FORCE_MANUAL_LOG`) are documented in [`docs/v2.0-spec.md`](docs/v2.0-spec.md#2-configuration-and-environment-contract).
 
-### 2. 登入帳號
+### Account Sign-In & YouTube OAuth2
 
-首次使用或 Cookie 過期時，需要手動登入一次：
-
-```bash
-pnpm login-social       # 依序驗證／登入全部平台（Meta + YouTube）
-pnpm login:meta         # 只登入／驗證 Meta 三平台（.chrome-profile/）
-pnpm login:yt           # 只登入／驗證 YouTube（.chrome-profile-yt/）
-```
-
-會依平台使用**各自獨立的常駐 Chrome profile**（皆與你日常 Chrome 分開，且 Meta 與 YouTube 互不鎖定、可同時執行）：
-
-- **Meta 三平台（Facebook / Instagram / Threads）**：`.chrome-profile/`
-- **YouTube (Google)**：`.chrome-profile-yt/`
-- 已登入的平台自動跳過；未登入的平台請在視窗中手動登入，**偵測到登入後自動繼續**（不用這個平台按 Enter 跳過）
-- 若需要登入 **YouTube (Google)**，腳本會自動改以**純淨原生 Chrome** 開啟 `.chrome-profile-yt/`（避開 Google 對自動化瀏覽器的安全封鎖）；登入完成後按 `⌘Q`（或回終端機按 Enter）即可自動接回並驗證
-
-因為 session 一直活在專用 profile 裡，**之後 Cookie 過期時再跑一次本指令即可，通常全程不用再輸入帳密**。
-
-> ℹ️ 無法直接使用你日常的 Chrome 視窗（Chrome 136+ 禁止對正式 profile 進行自動化控制），所以需要這個專用 profile，只有第一次要登入。
-> ⚠️ **Facebook 的登入 Cookie 約 90 天過期**，其他平台通常更久。過期時執行結果會明確告訴你哪個平台需要重新登入。
-
-### 3.（推薦）YouTube 改用官方 API
-
-YouTube 支援官方 API 按讚（`videos.rate`），**refresh token 不會像 Cookie 一樣過期**、也不受頁面改版影響，一次設定後幾乎免維護。設定方式：
-
-1. 到 [Google Cloud Console](https://console.cloud.google.com/apis/credentials) 建立專案，啟用 **YouTube Data API v3**
-2. OAuth 同意畫面：User type 選「外部」，「測試使用者」加入你自己的 Google 帳號（測試模式即可，不用送審）
-3. 建立憑證 → OAuth 用戶端 ID → 類型選「**電腦版應用程式**」，把 client id/secret 填入 `.env` 的 `YT_OAUTH_CLIENT_ID` / `YT_OAUTH_CLIENT_SECRET`
-4. 執行授權流程（會開瀏覽器讓你登入要按讚的帳號）：
-
+1. **Browser Profile Sign-In** (creates gitignored `.chrome-profile/` for Meta and `.chrome-profile-yt/` for YouTube fallback):
    ```bash
-   pnpm auth:yt
+   pnpm login-social     # Verify/sign in across all platforms (or pass: meta, yt, fb, ig, threads)
+   pnpm login:meta       # Verify/sign in to Facebook, Instagram, and Threads (.chrome-profile/)
+   pnpm login:yt         # Verify/sign in to YouTube via pure native Chrome (.chrome-profile-yt/)
    ```
+2. **YouTube Official API Setup (Recommended)**:
+   - Create a Desktop OAuth2 Client in [Google Cloud Console](https://console.cloud.google.com/apis/credentials) with **YouTube Data API v3** enabled (External testing mode with your Google account added as a test user).
+   - Set `YT_OAUTH_CLIENT_ID` and `YT_OAUTH_CLIENT_SECRET` in `.env`, run `pnpm auth:yt`, and save the printed `YT_OAUTH_REFRESH_TOKEN` to `.env` and GitHub Actions Secrets.
 
-5. 把輸出的 `YT_OAUTH_REFRESH_TOKEN` 填入 `.env`，三個值同時加到 GitHub Secrets
+### Git Hooks
 
-三個環境變數都設定後，主程式會**自動改走 API 模式**（log 會顯示 `[YT-API]`），不再需要 YouTube 的瀏覽器登入。配額：預設每日 10,000 單位，按一個讚 50 單位，每天可按約 190 個，遠超日常需求。
+No local Git pre-commit hooks (such as Husky or lint-staged) are configured in this repository. Always run `pnpm test:coverage && pnpm typecheck` locally before committing or opening a pull request.
 
-## 使用
+## Commands Reference
 
-### 本機執行
-
-```bash
-pnpm start              # 執行全部目標（單視窗依序執行 FB → IG → Threads → YT）
-pnpm start:meta         # 只跑 Meta 三平台（FB → IG → Threads，略過 YouTube；本機 launchd 排程即使用此指令）
-pnpm resume:meta        # 自動讀取今日進度（daily-progress.json + 今日日誌），從 FB / IG / Threads 各自最後跑到的目標接續執行（支援 -- --dry-run 預覽）
-pnpm setup:launchd      # 設定 macOS launchd 每日排程（自動執行 pnpm start:meta）
-pnpm sync-secrets       # 手動將本機 .env 的 YT_TARGET_URLS 同步至 GitHub Secrets
-pnpm like:fb [起始編號]       # 只跑 Facebook（可選：例如 pnpm like:fb 10 從第 10 個目標開始）
-pnpm like:yt [起始編號]       # 只跑 YouTube（瀏覽器模式）
-pnpm like:yt:api [起始編號]   # 只跑 YouTube（官方 API 模式）
-pnpm like:ig [起始編號]       # 只跑 Instagram（可選：例如 pnpm like:ig 36 從第 36 個目標開始）
-pnpm like:threads [起始編號]  # 只跑 Threads
-pnpm typecheck          # TypeScript 型別檢查
-```
-
-### GitHub Actions 自動排程（YouTube 官方 API）
-
-此專案已設定 GitHub Actions，**每天台灣時間中午 12:00** 自動透過 YouTube 官方 API 執行按讚（Meta 三平台改由本機 macOS `launchd` 排程執行）。
-
-#### 設定步驟
-
-1. **到 GitHub Repo → Settings → Secrets and variables → Actions**，新增以下 Secrets：
-
-   | Secret 名稱 | 值 |
-   |---|---|
-   | `YT_TARGET_URLS` | YouTube 目標 URL（逗號分隔；本機有設 `gh` CLI 時也會由 `pnpm sync-secrets` 自動同步） |
-   | `YT_OAUTH_CLIENT_ID` | YouTube API 模式的 OAuth client id |
-   | `YT_OAUTH_CLIENT_SECRET` | YouTube API 模式的 OAuth client secret |
-   | `YT_OAUTH_REFRESH_TOKEN` | `pnpm auth:yt` 取得的 refresh token |
-
-2. 也可以到 **Actions** 頁面手動點 **Run workflow** 立即觸發。
-
-#### ⚠️ 本機 Cookie 過期
-
-社群平台的瀏覽器登入 Cookie 有時效性（FB 約 90 天，其他平台數月）。當本機執行的平台 Cookie 失效時，log 會指出是哪個平台，重新登入即可：
+### Execution & Operations
 
 ```bash
-pnpm login-social
+pnpm start                    # Run all configured platforms (FB -> IG -> Threads -> YT)
+pnpm start:meta               # Run Meta platforms only (FB -> IG -> Threads; used by macOS launchd)
+pnpm resume:meta              # Resume Meta platforms from today's furthest target breakpoint
+pnpm resume:meta -- --dry-run # Preview today's Meta resume plan without launching Chrome
+pnpm like:fb [startIndex]     # Run Facebook only (optional 1-based target start index)
+pnpm like:ig [startIndex]     # Run Instagram only (optional 1-based target start index)
+pnpm like:threads [startIndex]# Run Threads only (optional 1-based target start index)
+pnpm like:yt:api [startIndex] # Run YouTube Official Data API v3 runner only
+pnpm like:yt [startIndex]     # Run YouTube browser fallback runner only
+pnpm setup:launchd            # Install & bootstrap macOS LaunchAgent daily Meta schedule
+pnpm sync-secrets             # Force-sync local .env YT_TARGET_URLS to GitHub Actions Secrets
+pnpm check:health             # Analyze a run log and emit health classification JSON
+pnpm prepare:rerun            # Arm a bounded 1-per-day smart recovery rerun via launchd
 ```
 
-## 專案結構
+Interactive terminal runs automatically tee output to `logs/manual-YYYY-MM-DD.log` (`logs/manual-latest.log`, 14-day retention).
 
-```
-├── index.ts              # 主入口，單視窗依序執行
-├── scripts/
-│   ├── utils.ts          # 共用工具（逐平台 Cookie 驗證、瀏覽器建立）
-│   ├── facebook.ts       # Facebook 按讚邏輯
-│   ├── youtube.ts        # YouTube 按讚邏輯（瀏覽器模擬，備援）
-│   ├── youtubeApi.ts     # YouTube 按讚邏輯（官方 API，優先）
-│   ├── youtubeAuth.ts    # YouTube OAuth 授權，取得 refresh token
-│   ├── instagram.ts      # Instagram 按讚邏輯
-│   ├── threads.ts        # Threads 按讚邏輯
-│   └── login.ts          # 手動登入腳本
-├── .env.example          # 環境變數範本
-├── .github/workflows/
-│   └── auto-like.yml     # GitHub Actions 排程設定
-├── tsconfig.json
-└── package.json
+### Testing & Static Analysis
+
+```bash
+pnpm test                     # Run Vitest unit test suite once
+pnpm test:coverage            # Run Vitest with v8 coverage thresholds (90/85/90/90)
+pnpm typecheck                # Run strict TypeScript type-checking (tsc --noEmit)
 ```
 
-## 注意事項
+## Privacy & Deployment Summary
 
-- 本工具僅供個人使用，請勿濫用以免帳號被封鎖
-- `DELAY_MS` 建議至少 2000ms，太快可能觸發平台風控
-- `.chrome-profile/` 與 `.chrome-profile-yt/` 包含你的登入憑證，**絕對不要提交到 Git**（已在 .gitignore）
+- **Local Meta Deployment (`macOS launchd`)**: `pnpm setup:launchd` installs `~/Library/LaunchAgents/com.dwyanelin.like-social-kols.plist`, polling every 60s and executing `pnpm start:meta` under `caffeinate -i` at most once per calendar day (with a 20-hour minimum inter-run cooldown) only when the Mac is awake with `Graphics` display capability and online.
+- **Cloud YouTube Deployment (`GitHub Actions`)**: [`.github/workflows/auto-like.yml`](.github/workflows/auto-like.yml) runs daily at `04:00 UTC` (`12:00 Asia/Taipei`) and on manual `workflow_dispatch` with `SKIP_META=true`. Configure `YT_TARGET_URLS`, `YT_OAUTH_CLIENT_ID`, `YT_OAUTH_CLIENT_SECRET`, and `YT_OAUTH_REFRESH_TOKEN` under **Settings → Secrets and variables → Actions**.
+- **Privacy & Safety**: Intended strictly for personal account-safe use. `.env`, `.chrome-profile/`, `.chrome-profile-yt/`, `logs/`, and `coverage/` are gitignored so session cookies, OAuth secrets, and personal KOL lists are never committed to Git.
